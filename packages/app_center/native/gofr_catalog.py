@@ -10,13 +10,16 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import fcntl
 import hashlib
 import html
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -51,6 +54,7 @@ class Source:
     backend: str = ""
     size: Optional[int] = None
     package_id: str = ""
+    commit: str = ""
 
     @property
     def key(self):
@@ -450,28 +454,176 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
             result[identity] = dataclasses.replace(
                 match, installed=True, version=ref.get_appdata_version() or (ref.get_commit() or "")[:12],
                 update=latest[:12] if latest and latest != ref.get_commit() else None,
+                commit=ref.get_commit() or "",
                 size=ref.get_installed_size())
     return list(result.values()), "; ".join(problems), "libflatpak"
 
 
+TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
+
+
+def transaction_module():
+    name = "_gofr_native_transaction"
+    path = Path(__file__).resolve().with_name("gofr_transactions.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    # -I deliberately keeps the bundle off sys.path. Load only the named,
+    # adjacent module rather than making arbitrary siblings importable.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def native_lock(path):
+    """Serialize GOFR native provider calls sharing this catalog cache."""
+    target = Path(path).with_suffix(".native.lock")
+    fd = os.open(target, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("The native service lock is not a private regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class Bridge:
-    def __init__(self, dbpath, send, providers=None):
+    def __init__(self, dbpath, send, providers=None, *, transactions=None, tx_api=None):
         self.path = dbpath
         self.send = send
         self.catalog = Catalog(dbpath)
         self.providers = providers or {"system": system_sources, "flatpak": flatpak_sources}
         self.refreshing = set()
         self.lock = threading.Lock()
+        self.reviews = transactions
+        self.tx_api = tx_api
+        self.operation = None
+        self.refresh_lease = None
+        self.alive = threading.Event()
+        self.alive.set()
 
-    def refresh(self, updates=False):
+    def refresh(self, updates=False, only=None):
         with self.lock:
-            if self.refreshing:
+            if self.refreshing or self.operation is not None:
                 return False
-            self.refreshing.update(self.providers)
-        for provider, collect in self.providers.items():
+            providers = {p: f for p, f in self.providers.items() if only is None or p == only}
+            if not providers:
+                return False
+            try:
+                self.refresh_lease = native_lock(self.path)
+            except OSError:
+                return False
+            if self.reviews is not None:
+                self.reviews.invalidate()
+            self.refreshing.update(providers)
+        for provider, collect in providers.items():
             threading.Thread(target=self._refresh, args=(provider, collect, updates),
                              daemon=True, name="catalog-" + provider).start()
-        return True
+        return bool(providers)
+
+    def _select(self, db, app, variant, action):
+        return self.tx_api.Selection.from_snapshot(app, variant, action, db.details(app))
+
+    def transaction(self, message):
+        ident, op = message["id"], message["op"]
+        if self.reviews is None:
+            self.send({"id": ident, "error": "Package actions are disabled for this launch.",
+                       "error_code": "read-only"})
+            return
+        with self.lock:
+            if self.operation is not None or self.refreshing:
+                self.send({"id": ident, "error": "A package or catalog request is already running.",
+                           "error_code": "busy"})
+                return
+            if op == "dismiss_transaction":
+                self.reviews.dismiss(message.get("ticket"))
+                self.send({"id": ident, "data": {"dismissed": True}})
+                return
+            if op == "plan_transaction":
+                # A new intent invalidates earlier tickets even if it fails.
+                self.reviews.invalidate()
+                try:
+                    value = self._select(self.catalog, message.get("app"), message.get("variant"),
+                                         message.get("action"))
+                except self.tx_api.Rejected as exc:
+                    self.send({"id": ident, "error": str(exc), "error_code": exc.code})
+                    return
+                except (ValueError, KeyError, TypeError, sqlite3.Error):
+                    self.send({"id": ident, "error": "That source is no longer in this catalog.",
+                               "error_code": "changed"})
+                    return
+            else:
+                value = message.get("ticket")
+            job = threading.Thread(target=self._run_transaction, args=(ident, op, value),
+                                   daemon=False, name="gofr-transaction")
+            self.operation = job
+        job.start()
+
+    def _run_transaction(self, ident, op, value):
+        commit = op == "confirm_transaction"
+        refresh = False
+        applying = False
+        progress_state = None
+        lease = None
+
+        def check_client():
+            if not self.alive.is_set():
+                raise self.tx_api.Rejected("closed", "The review window is closed.")
+
+        def progress(phase, amount):
+            nonlocal progress_state, applying
+            if phase == "applying" and not applying:
+                check_client()
+                applying = True
+            snapshot = phase, amount
+            if progress_state != snapshot:
+                self.send({"event": "transaction", "phase": phase, "percentage": amount})
+                progress_state = snapshot
+
+        try:
+            check_client()
+            try:
+                lease = native_lock(self.path)
+            except BlockingIOError as exc:
+                raise self.tx_api.Rejected("busy", "Another GOFR window is using the package providers.") from exc
+            except OSError as exc:
+                raise self.tx_api.Rejected("lock", "The local package service could not acquire its transaction lock.") from exc
+            progress("checking", None)
+            if commit:
+                with contextlib.closing(Catalog(self.path)) as db:
+                    result = self.reviews.accept(
+                        value, lambda *args: self._select(db, *args), progress, check_client)
+                refresh = result["provider"]
+            else:
+                result = self.reviews.stage(value)
+            response = {"id": ident, "data": result}
+        except self.tx_api.Rejected as exc:
+            refresh = True if exc.uncertain or applying else refresh
+            response = {"id": ident, "error": str(exc), "error_code": exc.code,
+                        "uncertain": exc.uncertain or applying}
+        except Exception:
+            response = {"id": ident, "error": "The local package service could not finish.",
+                        "error_code": "backend-error", "uncertain": applying}
+            refresh = applying
+        finally:
+            with self.lock:
+                if lease is not None:
+                    os.close(lease)
+                self.operation = None
+                self.send({"event": "transaction", "phase": "idle", "percentage": None})
+                self.send(response)
+        if refresh and self.alive.is_set():
+            self.refresh(only=refresh if isinstance(refresh, str) else None)
+
+    def close(self):
+        self.alive.clear()
+        with self.lock:
+            job = self.operation
+        if job is not None:
+            job.join()
+        self.catalog.close()
 
     def _refresh(self, provider, collect, updates):
         started = time.perf_counter()
@@ -490,6 +642,9 @@ class Bridge:
         with self.lock:
             self.refreshing.discard(provider)
             busy = bool(self.refreshing)
+            if not busy and self.refresh_lease is not None:
+                os.close(self.refresh_lease)
+                self.refresh_lease = None
             self.send({"event": "refresh", "provider": provider, "busy": busy,
                        "total_ms": round((time.perf_counter()-started)*1000, 3), **result})
 
@@ -509,7 +664,8 @@ class Bridge:
         if op == "details":
             return {"variants": self.catalog.details(message["app"])}
         if op == "status":
-            return {"sources": self.catalog.status(), "busy": bool(self.refreshing)}
+            return {"sources": self.catalog.status(), "busy": bool(self.refreshing),
+                    "transaction_busy": self.operation is not None}
         if op == "preview":
             return self.catalog.preview(message["app"], message["variant"], message["action"])
         if op == "refresh":
@@ -529,6 +685,8 @@ def cache_path():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serve", action="store_true")
+    parser.add_argument("--experimental-transactions", action="store_true",
+                        help="Allow reviewed native package operations (developer testing only)")
     parser.add_argument("--probe", action="store_true", help="Check native metadata libraries only")
     args = parser.parse_args()
     if args.probe:
@@ -545,11 +703,47 @@ def main():
         parser.error("choose --probe or --serve")
     os.umask(0o077)
     output_lock = threading.Lock()
+    alive = threading.Event()
+    alive.set()
     def send(obj):
         with output_lock:
-            print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), flush=True)
-    service = Bridge(cache_path(), send)
-    send({"event": "ready", "version": 1, "sources": service.catalog.status()})
+            if not alive.is_set():
+                return
+            try:
+                print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), flush=True)
+            except BrokenPipeError:
+                # If the window disappears, abort any pre-commit review.
+                # An already submitted call may proceed; never auto-retry it.
+                alive.clear()
+    api = reviews = None
+    unavailable = ""
+    if args.experimental_transactions:
+        if os.geteuid() == 0:
+            unavailable = "Experimental package operations cannot run as root."
+        else:
+            try:
+                api = transaction_module()
+                from gi.repository import Gio
+                adapters = {}
+                for key, namespace, create in (
+                    ("system", "PackageKitGlib", lambda n: api.PackageKit(n, Gio)),
+                    ("flatpak", "Flatpak", lambda n: api.Flatpak(n, Gio, flatpak_locations)),
+                ):
+                    try:
+                        adapters[key] = create(load_gi(namespace))
+                    except (ValueError, ImportError):
+                        continue
+                if adapters:
+                    reviews = api.Reviews(adapters)
+                else:
+                    unavailable = "Neither native package library is available."
+            except (ImportError, OSError, ValueError):
+                unavailable = "The native transaction module could not load."
+    service = Bridge(cache_path(), send, transactions=reviews, tx_api=api)
+    service.alive = alive
+    send({"event": "ready", "version": 1, "sources": service.catalog.status(),
+          "transaction_providers": sorted(reviews.adapters) if reviews else [],
+          "transaction_warning": unavailable})
     for raw in sys.stdin.buffer:
         request_id = None
         try:
@@ -559,11 +753,14 @@ def main():
             request_id = msg["id"]
             if type(request_id) is not int or request_id < 0:
                 raise ValueError("Invalid request ID")
+            if msg.get("op") in TRANSACTION_REQUESTS:
+                service.transaction(msg)
+                continue
             result = service.handle(msg)
             send({"id": request_id, "data": result})
         except (KeyError, ValueError, TypeError, sqlite3.Error) as exc:
             send({"id": request_id, "error": str(exc)[:300]})
-    service.catalog.close()
+    service.close()
     return 0
 
 
