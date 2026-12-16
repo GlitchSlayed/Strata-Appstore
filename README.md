@@ -1,3 +1,16 @@
+# GOFR App Center
+
+A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The GOFR build target has **no Snap dependency**. Its local catalog uses AppStream, PackageKit and libflatpak.
+
+**Read-only developer preview:** browse, search, inspect sources, and review changes without applying them. No installer or transaction endpoint is enabled. Desktop integration uses a GTK3/libhandy host with Yaru Flutter widgets, not libadwaita widgets.
+
+- [Build, data flow and verification](docs/GOFR.md)
+- [Measure the right things](docs/GOFR-performance.md)
+
+Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for GOFR. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the GOFR runtime. The upstream documentation below describes that different build.
+
+---
+
 # Welcome to App Center
 
 [actions-image]: https://github.com/ubuntu/app-center/actions/workflows/ci.yaml/badge.svg
