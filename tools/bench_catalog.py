@@ -55,7 +55,7 @@ def measure(callback):
 
 def run(n, runs, processes):
     with tempfile.TemporaryDirectory(prefix="gofr-bench-") as temp:
-        path = Path(temp)/"gofr-app-center"/"catalog-v1.sqlite"
+        path = Path(temp)/"gofr-app-center"/"catalog-v2.sqlite"
         path.parent.mkdir()
         with contextlib.closing(Catalog(path)) as catalog:
             build_ms = {}

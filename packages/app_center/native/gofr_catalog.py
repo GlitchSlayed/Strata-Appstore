@@ -73,9 +73,13 @@ CREATE TABLE IF NOT EXISTS sources(
 CREATE INDEX IF NOT EXISTS by_app ON sources(app, installed DESC, variant);
 CREATE INDEX IF NOT EXISTS by_name ON sources(name COLLATE NOCASE, app);
 CREATE INDEX IF NOT EXISTS by_provider ON sources(provider, app);
+CREATE TABLE IF NOT EXISTS cards(
+    app TEXT UNIQUE, name TEXT, summary TEXT, icon TEXT, formats INTEGER,
+    installations INTEGER, updates INTEGER
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     name, identifier, package, summary, categories, developer,
-    prefix='2 3', tokenize='unicode61 remove_diacritics 2'
+    content='', prefix='1 2 3', tokenize='unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS status(
     provider TEXT PRIMARY KEY, synced INTEGER, warning TEXT, backend TEXT
@@ -101,23 +105,50 @@ class Catalog:
         if any(row.provider != provider for row in rows.values()):
             raise ValueError("Provider ownership mismatch")
         with self.db:
-            self.db.execute(
-                "DELETE FROM search WHERE rowid IN "
-                "(SELECT rowid FROM sources WHERE provider = ?)", (provider,))
             self.db.execute("DELETE FROM sources WHERE provider = ?", (provider,))
-            for key, row in rows.items():
-                inserted = self.db.execute(
-                    "INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)",
-                    (key, row.group, row.name, row.summary, row.icon, provider,
-                     row.installed, bool(row.update),
-                     json.dumps({f.name: getattr(row, f.name) for f in dataclasses.fields(row)},
-                                ensure_ascii=False, separators=(",", ":"))))
-                self.db.execute(
-                    "INSERT INTO search(rowid,name,identifier,package,summary,categories,developer)"
-                    " VALUES (?,?,?,?,?,?,?)", (inserted.lastrowid, row.name, row.component,
-                                                row.package, row.summary, row.categories, row.developer))
+            keys = [f.name for f in dataclasses.fields(Source)]
+            values = (
+                (key, row.group, row.name, row.summary, row.icon, provider,
+                 row.installed, bool(row.update),
+                 json.dumps({name: getattr(row, name) for name in keys},
+                            ensure_ascii=False, separators=(",", ":")))
+                for key, row in rows.items())
+            self.db.executemany("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)", values)
+            self._index()
             self.db.execute("INSERT OR REPLACE INTO status VALUES (?,?,?,?)",
                             (provider, int(time.time()), warning, backend))
+
+    def _index(self):
+        # Precompute one browse row per app during refresh. Ordered rowids
+        # let FTS stop at the current page instead of ranking every hit.
+        self.db.execute("INSERT INTO search(search) VALUES('delete-all')")
+        self.db.execute("DELETE FROM cards")
+        self.db.execute("""
+          WITH grouped AS (
+            SELECT app,
+              MAX(provider='system') + 2*MAX(provider='flatpak') AS formats,
+              MAX(provider='system' AND installed IS 1) +
+                2*MAX(provider='flatpak' AND installed IS 1) AS installations,
+              MAX(provider='system' AND upgradable=1) +
+                2*MAX(provider='flatpak' AND upgradable=1) AS updates
+            FROM sources GROUP BY app
+          )
+          INSERT INTO cards
+            SELECT g.app, s.name, s.summary, s.icon, g.formats, g.installations, g.updates
+            FROM grouped g JOIN sources s ON s.rowid=(
+              SELECT rowid FROM sources WHERE app=g.app
+              ORDER BY installed DESC, provider DESC, variant LIMIT 1)
+            ORDER BY s.name COLLATE NOCASE, g.app
+        """)
+        self.db.execute("""
+          INSERT INTO search(rowid,name,identifier,package,summary,categories,developer)
+            SELECT c.rowid, group_concat(s.name, ' '), c.app,
+              group_concat(json_extract(s.details, '$.package'), ' '),
+              group_concat(s.summary, ' '),
+              group_concat(json_extract(s.details, '$.categories'), ' '),
+              group_concat(json_extract(s.details, '$.developer'), ' ')
+            FROM cards c JOIN sources s ON s.app=c.app GROUP BY c.rowid ORDER BY c.rowid
+        """)
 
     def failed(self, provider, reason):
         # An absent daemon/failed refresh must not destroy a usable snapshot.
@@ -139,44 +170,31 @@ class Catalog:
         terms = re.findall(r"[^\W_]+", query, re.UNICODE)[:10]
         if query.strip() and not terms:
             return {"rows": [], "more": False}
-        args = []
-        conditions = []
-        select = "SELECT s.app, s.name, s.summary, s.icon, s.variant, s.provider, s.installed, s.upgradable"
+        mask = {"all":3, "system":1, "flatpak":2}[provider]
+        column = {"all":"formats", "installed":"installations", "updates":"updates"}[view]
+        condition = f"c.{column} & ?"
         if terms:
-            select += ", rank AS score FROM search JOIN sources s ON s.rowid=search.rowid"
-            conditions += ["search MATCH ?", "rank MATCH 'bm25(10,6,4,2,2,1)'"]
-            args.append(" AND ".join('"' + t + '"*' for t in terms))
+            query_string = " AND ".join('"' + t + '"*' for t in terms)
+            # First match app names; only fill remaining slots from other
+            # metadata. Both scans are rowid ordered and disjoint.
+            title = "name : (" + query_string + ")"
+            sql = f"""SELECT * FROM (
+                SELECT c.* FROM search JOIN cards c ON c.rowid=search.rowid
+                WHERE search MATCH ? AND {condition} ORDER BY search.rowid
+              ) UNION ALL SELECT * FROM (
+                SELECT c.* FROM search JOIN cards c ON c.rowid=search.rowid
+                WHERE search MATCH ? AND {condition} ORDER BY search.rowid
+              ) LIMIT ? OFFSET ?"""
+            args = (title, mask, "(" + query_string + ") NOT " + title, mask)
         else:
-            select += ", 0 AS score FROM sources s"
-        if provider != "all":
-            conditions.append("s.provider=?")
-            args.append(provider)
-        if view != "all":
-            conditions.append("s.installed=1" if view == "installed" else "s.upgradable=1")
-        if conditions:
-            select += " WHERE " + " AND ".join(conditions)
-        # Select deterministic card metadata. All variants are reachable by
-        # selecting the app; filters constrain eligibility, never mutate identity.
-        sql = f"""WITH eligible AS ({select}),
-          page AS (
-            SELECT app, min(score) AS best, min(name COLLATE NOCASE) AS sort_name
-            FROM eligible GROUP BY app
-            ORDER BY best, sort_name COLLATE NOCASE, app LIMIT ? OFFSET ?
-          )
-          SELECT p.app, s.name, s.summary, s.icon, s.provider, s.installed, s.upgradable,
-                 s.variant FROM page p JOIN sources s ON s.app=p.app
-          ORDER BY p.best, p.sort_name COLLATE NOCASE, p.app,
-                   s.installed DESC, s.provider DESC, s.variant"""
-        groups = {}
-        for record in self.db.execute(sql, (*args, limit+1, offset)):
-            app = groups.setdefault(record["app"], {
-                "id": record["app"], "name": record["name"], "summary": record["summary"],
-                "icon": record["icon"], "sources": [], "installed": False, "update": False})
-            if record["provider"] not in app["sources"]:
-                app["sources"].append(record["provider"])
-            app["installed"] |= bool(record["installed"])
-            app["update"] |= bool(record["upgradable"])
-        return {"rows": list(groups.values())[:limit], "more": len(groups) > limit}
+            sql = f"SELECT c.* FROM cards c WHERE {condition} ORDER BY c.rowid LIMIT ? OFFSET ?"
+            args = (mask,)
+        rows = []
+        for r in self.db.execute(sql, (*args, limit+1, offset)):
+            rows.append({"id": r["app"], "name": r["name"], "summary": r["summary"], "icon":r["icon"],
+                         "sources":[name for bit,name in ((1,"system"),(2,"flatpak")) if bit & r["formats"]],
+                         "installed":bool(r["installations"] & mask), "update":bool(r["updates"] & mask)})
+        return {"rows":rows[:limit], "more":len(rows)>limit}
 
     def details(self, app):
         if not isinstance(app, str) or not app or len(app) > 512:
@@ -207,6 +225,34 @@ def load_gi(name):
     return getattr(__import__("gi.repository", fromlist=[name]), name)
 
 
+def data_dir():
+    path = Path(os.environ.get("XDG_DATA_HOME", ""))
+    return path if path.is_absolute() else Path.home() / ".local/share"
+
+
+def local_icon(filename, roots=None):
+    # Never follow an icon in remote metadata to an unrelated local file.
+    if not filename or not str(filename).endswith(".png"):
+        return ""
+    path = Path(filename)
+    if not path.is_absolute():
+        return ""
+    if roots is None:
+        roots = [Path("/usr/share/icons"), data_dir() / "icons",
+                 *(Path(base) / kind / "icons"
+                   for base in ("/usr/share", "/var/lib", "/var/cache")
+                   for kind in ("swcatalog", "app-info"))]
+    try:
+        real = path.resolve(strict=True)
+        if real.suffix != ".png" or not any(real.is_relative_to(root) for root in roots):
+            return ""
+        if not real.is_file() or real.stat().st_size > 4 * 1024 * 1024:
+            return ""
+        return str(real)
+    except (OSError, ValueError, RuntimeError):
+        return ""
+
+
 def app_fields(component):
     developer = component.get_developer()
     icon = component.get_icon_by_size(64, 64) or component.get_icon_by_size(128, 128)
@@ -217,13 +263,14 @@ def app_fields(component):
                 developer=plain(developer.get_name(), 180) if developer else "",
                 license=plain(component.get_project_license(), 256),
                 categories=" ".join(component.get_categories() or [])[:512],
-                icon=filename if filename and filename.startswith("/") and filename.endswith(".png") else "")
+                icon=local_icon(filename))
 
 
-def native_appstream():
+def native_appstream(pool=None):
     AS = load_gi("AppStream")
-    pool = AS.Pool.new()
-    pool.set_flags(AS.PoolFlags.LOAD_OS_CATALOG | AS.PoolFlags.LOAD_OS_METAINFO)
+    if pool is None:
+        pool = AS.Pool.new()
+        pool.set_flags(AS.PoolFlags.LOAD_OS_CATALOG | AS.PoolFlags.LOAD_OS_METAINFO)
     if not pool.load(None):
         raise RuntimeError("Cannot open local AppStream data")
     components = pool.get_components_by_kind(AS.ComponentKind.DESKTOP_APP)
@@ -321,24 +368,43 @@ def flatpak_catalog(path, scope, origin, arch):
             continue
         fields = app_fields(comp)
         if not fields["icon"] and re.fullmatch(r"[a-zA-Z0-9_.-]+", parts[1]):
-            icon = path.parent / "icons" / "64x64" / (parts[1] + ".png")
-            if icon.is_file():
-                fields["icon"] = str(icon)
+            root = path.parent.resolve() / "icons"
+            for size in ("64x64", "128x128"):
+                fields["icon"] = local_icon(root / size / (parts[1] + ".png"), [root])
+                if fields["icon"]:
+                    break
         yield Source(**fields, package=ref, scope=scope, origin=origin,
                      provider="flatpak", installed=False, backend="libflatpak")
 
 
-def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog):
+def flatpak_locations():
+    # Opening a new user installation can create an OSTree repository.
+    # Probe existing locations only, including custom system installations.
+    user = Path(os.environ.get("FLATPAK_USER_DIR", data_dir() / "flatpak"))
+    system = Path(os.environ.get("FLATPAK_SYSTEM_DIR", "/var/lib/flatpak"))
+    specific = Path(os.environ.get("FLATPAK_CONFIG_DIR", "/etc/flatpak"))
+    def exists(folder):
+        return folder.is_absolute() and (folder / "repo/config").is_file()
+    return exists(user), exists(system) or any((specific / "installations.d").glob("*.conf"))
+
+
+def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, locations=flatpak_locations):
     fp = fp or load_gi("Flatpak")
     problems, result = [], {}
     installations = []
-    for acquire in (lambda: [fp.Installation.new_user(None)], lambda: fp.get_system_installations(None)):
+    user, system = locations()
+    for active, acquire in ((user, lambda: [fp.Installation.new_user(None)]),
+                            (system, lambda: fp.get_system_installations(None))):
+        if not active:
+            continue
         try:
             installations.extend(acquire())
         except Exception as exc:
             problems.append(str(exc))
     if not installations:
-        raise RuntimeError("; ".join(problems) or "No Flatpak installation found")
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        return [], "No existing Flatpak installation found.", "libflatpak"
     for inst in installations:
         scope = "user" if inst.get_is_user() else "system:" + (inst.get_id() or "default")
         inst.set_no_interaction(True)
@@ -450,7 +516,7 @@ def cache_path():
         root = Path.home() / ".cache"
     directory = root / "gofr-app-center"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return directory / "catalog-v1.sqlite"
+    return directory / "catalog-v2.sqlite"
 
 
 def main():

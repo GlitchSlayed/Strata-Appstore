@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import dataclasses
 import gzip
-import importlib
 import json
 import os
 from pathlib import Path
@@ -198,11 +197,58 @@ class ProviderTests(unittest.TestCase):
             return obj
         fp = NS(Installation=NS(new_user=lambda _:install(True)),
                 get_system_installations=lambda _:[install(False)],RefKind=NS(APP=0))
-        rows, warning, _ = gc.flatpak_sources(fp=fp, updates=True)
+        rows, warning, _ = gc.flatpak_sources(fp=fp, updates=True, locations=lambda: (True, True))
         self.assertFalse(warning)
         self.assertEqual({row.scope for row in rows}, {"user","system:default"})
         self.assertEqual(rows[0].update, "b"*12)
         self.assertEqual(rows[0].package, FLAT.package)
+
+    def test_absent_flatpak_is_not_initialized(self):
+        api = Mock()
+        rows, warning, backend = gc.flatpak_sources(fp=api, locations=lambda: (False, False))
+        self.assertEqual((rows, backend), ([], "libflatpak"))
+        self.assertIn("No existing", warning)
+        api.Installation.new_user.assert_not_called()
+        api.get_system_installations.assert_not_called()
+
+    def test_metadata_cannot_load_arbitrary_png_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "icons"
+            root.mkdir()
+            good = root / "ok.png"
+            other = root.parent / "private.png"
+            link = root / "link.png"
+            good.write_bytes(b"valid path")
+            other.write_bytes(b"unrelated")
+            link.symlink_to(other)
+            self.assertEqual(gc.local_icon(good, [root]), str(good))
+            for path in (other, link, "https://remote.example/a.png", "../private.png", ""):
+                self.assertFalse(gc.local_icon(path, [root]))
+
+    def test_real_local_distribution_catalog_uses_appstream_ids(self):
+        try:
+            AS = gc.load_gi("AppStream")
+        except (ImportError, ValueError):
+            self.skipTest("Requires AppStream 1.0 typelib")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "xml").mkdir()
+            (root / "xml/fedora.xml").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <components version="1.0" origin="fedora">
+                  <component type="desktop-application">
+                    <id>io.gofr.Sample</id><name>Clock</name><summary>Sample app</summary>
+                    <pkgname>gofr-clock</pkgname>
+                    <launchable type="desktop-id">io.gofr.Sample.desktop</launchable>
+                  </component>
+                </components>""")
+            pool = AS.Pool.new()
+            pool.set_flags(AS.PoolFlags.NONE)
+            pool.add_extra_data_location(tmp, AS.FormatStyle.CATALOG)
+            rows = list(gc.native_appstream(pool))
+            self.assertEqual([(r.component, r.package, r.origin) for r in rows],
+                             [("io.gofr.Sample", "gofr-clock", "fedora")])
+            self.assertIsNone(rows[0].installed)
 
     def test_real_appstream_flatpak_cache_parser(self):
         try:
@@ -219,10 +265,14 @@ class ProviderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/"appstream.xml.gz"
             path.write_bytes(gzip.compress(example))
+            icon = path.parent / "icons/128x128/io.gofr.Sample.png"
+            icon.parent.mkdir(parents=True)
+            icon.write_bytes(b"cached icon")
             rows = list(gc.flatpak_catalog(path, "user", "test", "x86_64"))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].name, "Desk Clock")
             self.assertEqual(rows[0].description, "Local only.")
+            self.assertEqual(rows[0].icon, str(icon))
             self.assertEqual(list(gc.flatpak_catalog(path, "user", "test", "aarch64")), [])
 
 
