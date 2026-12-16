@@ -1,0 +1,142 @@
+// GOFR port of Ubuntu App Center's StoreApp. GPL-3.0-only.
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:flutter/gestures.dart' show kBackMouseButton;
+import 'package:flutter/services.dart';
+import 'package:gofr_app_center/catalog.dart';
+import 'package:gofr_app_center/layout.dart';
+import 'package:gofr_app_center/profile.dart';
+import 'package:gofr_app_center/store/catalog_page.dart';
+import 'package:gofr_app_center/store/store_pages.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:yaru/yaru.dart';
+
+class StoreApp extends StatefulWidget {
+  const StoreApp({
+    required this.catalog,
+    required this.profile,
+    this.initialQuery = '',
+    this.initialIndex = 0,
+    super.key,
+  });
+
+  final Catalog catalog;
+  final Profile profile;
+  final String initialQuery;
+  final int initialIndex;
+
+  @override
+  State<StoreApp> createState() => _StoreAppState();
+}
+
+class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
+  final navigator = GlobalKey<NavigatorState>();
+  late Locale locale;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    locale = WidgetsBinding.instance.platformDispatcher.locale;
+    widget.profile.afterFrame('shell-built');
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    final value = locales?.firstOrNull ?? const Locale('en');
+    if (value != locale) setState(() => locale = value);
+  }
+
+  void goBack() => navigator.currentState?.maybePop();
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.catalog.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (event) {
+      if (event.buttons & kBackMouseButton != 0) goBack();
+    },
+    child: CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyQ, control: true): () {
+          unawaited(
+            ServicesBinding.instance.exitApplication(AppExitType.cancelable),
+          );
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): goBack,
+      },
+      child: YaruTheme(
+        builder: (context, yaru, child) => MaterialApp(
+          title: 'GOFR App Center',
+          theme: yaru.theme.customize(locale: locale),
+          darkTheme: yaru.darkTheme.customize(locale: locale),
+          highContrastTheme: yaruHighContrastLight.customize(
+            locale: locale,
+            highContrast: true,
+          ),
+          highContrastDarkTheme: yaruHighContrastDark.customize(
+            locale: locale,
+            highContrast: true,
+          ),
+          debugShowCheckedModeBanner: false,
+          navigatorKey: navigator,
+          scrollBehavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: {
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.touch,
+              PointerDeviceKind.stylus,
+              PointerDeviceKind.unknown,
+              PointerDeviceKind.trackpad,
+            },
+          ),
+          home: _StoreAppHome(widget),
+        ),
+      ),
+    ),
+  );
+}
+
+class _StoreAppHome extends StatelessWidget {
+  const _StoreAppHome(this.app);
+  final StoreApp app;
+
+  @override
+  Widget build(BuildContext context) {
+    final textScalar = MediaQuery.textScalerOf(context);
+    return Scaffold(
+      body: YaruMasterDetailPage(
+        length: sections.length,
+        initialIndex: app.initialIndex,
+        tileBuilder: (context, index, selected, width) => NavigationTile(
+          leading: Icon(sections[index].icon),
+          title: Text(sections[index].label),
+        ),
+        pageBuilder: (context, index) => CatalogPage(
+          key: ValueKey(index),
+          catalog: app.catalog,
+          profile: app.profile,
+          section: index,
+          initialQuery: index == app.initialIndex ? app.initialQuery : '',
+        ),
+        paneLayoutDelegate: YaruResizablePaneDelegate(
+          initialPaneSize: kPaneWidth * textScalar.scale(1),
+          minPaneSize: kPaneWidth * textScalar.scale(1),
+          minPageSize: kCardSizeWide.width + (kPagePadding * 2),
+        ),
+        appBar: YaruWindowTitleBar(
+          title: const Text('GOFR App Center'),
+          border: BorderSide.none,
+          backgroundColor: YaruMasterDetailTheme.of(context).sideBarColor,
+        ),
+        breakpoint: 0,
+      ),
+    );
+  }
+}

@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:gofr_app_center/catalog.dart';
+import 'package:gofr_app_center/layout.dart';
+import 'package:gofr_app_center/profile.dart';
+import 'package:gofr_app_center/store/details.dart';
+import 'package:gofr_app_center/store/store_pages.dart';
+import 'package:gofr_app_center/widgets/app_card.dart';
+import 'package:gofr_app_center/widgets/app_title.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:yaru/yaru.dart';
+
+class CatalogPage extends StatefulWidget {
+  const CatalogPage({
+    required this.catalog,
+    required this.profile,
+    required this.section,
+    this.initialQuery = '',
+    super.key,
+  });
+  final Catalog catalog;
+  final Profile profile;
+  final int section;
+  final String initialQuery;
+
+  @override
+  State<CatalogPage> createState() => _CatalogPageState();
+}
+
+class _CatalogPageState extends State<CatalogPage> {
+  final focus = FocusNode();
+  final scroll = ScrollController();
+  late final text = TextEditingController(text: widget.initialQuery);
+  final rows = <RecordMap>[];
+  Timer? debounce;
+  int serial = 0;
+  int revision = -1;
+  bool more = false;
+  bool pending = false;
+  bool first = true;
+  String source = 'all';
+  String? failure;
+  String get view => sections[widget.section].view;
+  Catalog get catalog => widget.catalog;
+  Profile get profile => widget.profile;
+
+  @override
+  void initState() {
+    super.initState();
+    catalog.addListener(_changed);
+    scroll.addListener(_next);
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    catalog.removeListener(_changed);
+    serial++;
+    debounce?.cancel();
+    scroll.dispose();
+    focus.dispose();
+    text.dispose();
+    super.dispose();
+  }
+
+  void _next() {
+    if (scroll.hasClients &&
+        scroll.position.extentAfter < 650 &&
+        !pending &&
+        more) {
+      unawaited(_load(append: true));
+    }
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (catalog.ready && catalog.revision != revision && view != 'sources') {
+      revision = catalog.revision;
+      if (debounce?.isActive != true) unawaited(_load());
+    }
+    setState(() {});
+  }
+
+  void _typed(String _) {
+    if (debounce?.isActive == true || pending)
+      profile.mark('search-superseded');
+    debounce?.cancel();
+    final ticket = ++serial;
+    profile.mark('input', {'ticket': ticket});
+    setState(() {
+      pending = true;
+    });
+    debounce = Timer(
+      const Duration(milliseconds: 65),
+      () => _load(ticket: ticket),
+    );
+  }
+
+  Future<void> _load({bool append = false, int? ticket}) async {
+    if (!catalog.ready || view == 'sources') return;
+    final generation = ticket ?? ++serial;
+    if (generation != serial) return;
+    final offset = append ? rows.length : 0;
+    final previousExtent = scroll.hasClients ? scroll.offset : 0.0;
+    setState(() {
+      pending = true;
+      failure = null;
+    });
+    profile.mark('dispatch', {'ticket': generation, 'offset': offset});
+    try {
+      final page = await catalog.send('search', {
+        'text': text.text.trim(),
+        'view': view,
+        'source': source,
+        'offset': offset,
+        'limit': 48,
+      });
+      if (!mounted || generation != serial) {
+        profile.mark('stale-dropped', {'ticket': generation});
+        return;
+      }
+      final data = (page['rows'] as List).cast<RecordMap>();
+      setState(() {
+        if (!append) rows.clear();
+        rows.addAll(data);
+        more = page['more'] as bool;
+        pending = false;
+      });
+      if (!append && previousExtent > 0 && scroll.hasClients) scroll.jumpTo(0);
+      profile.afterFrame('results-built', {
+        'ticket': generation,
+        'count': rows.length,
+      });
+      if (first && rows.isNotEmpty) {
+        first = false;
+        profile.afterFrame('first-nonempty-results');
+      }
+    } catch (error) {
+      if (!mounted || generation != serial) return;
+      setState(() {
+        failure = error.toString();
+        pending = false;
+      });
+    }
+  }
+
+  void _filter(String value) {
+    debounce?.cancel();
+    setState(() => source = value);
+    unawaited(_load());
+  }
+
+  Future<void> _open(RecordMap row) async {
+    profile.mark('details-request');
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AppDetails(
+        catalog: catalog,
+        profile: profile,
+        id: row['id'] as String,
+        preferred: source,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sources = view == 'sources';
+    final problem = catalog.error ?? failure;
+    final loading = !catalog.ready || pending || catalog.busy;
+    final warnings = catalog.sources
+        .where((s) => (s['warning'] as String).isNotEmpty)
+        .length;
+    final updateView = view == 'updates';
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          if (!sources) {
+            focus.requestFocus();
+            text.selection = TextSelection(
+              baseOffset: 0,
+              extentOffset: text.text.length,
+            );
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!sources && text.text.isNotEmpty) {
+            text.clear();
+            _typed('');
+          }
+        },
+      },
+      child: YaruDetailPage(
+        appBar: YaruWindowTitleBar(
+          border: BorderSide.none,
+          title: sources
+              ? const Text('Software sources')
+              : SizedBox(
+                  width: kSearchBarWidth,
+                  height: 36,
+                  child: TextField(
+                    key: const ValueKey('catalog-search'),
+                    controller: text,
+                    focusNode: focus,
+                    onChanged: _typed,
+                    inputFormatters: [LengthLimitingTextInputFormatter(256)],
+                    onSubmitted: (_) {
+                      debounce?.cancel();
+                      unawaited(_load());
+                    },
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                      hintText: 'Search apps, packages, and categories',
+                      prefixIcon: const Icon(YaruIcons.search, size: 18),
+                      suffixIcon: text.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              onPressed: () {
+                                text.clear();
+                                _typed('');
+                                focus.requestFocus();
+                              },
+                              icon: const Icon(
+                                YaruIcons.window_close,
+                                size: 16,
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+          actions: [
+            IconButton(
+              onPressed: !catalog.ready || catalog.busy
+                  ? null
+                  : () => catalog.refresh(updates: true),
+              icon: const Icon(YaruIcons.refresh, size: 18),
+              tooltip: 'Reload local catalogs and check known updates',
+            ),
+          ],
+        ),
+        body: problem != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(problem),
+                ),
+              )
+            : sources
+            ? _Sources(catalog)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (loading)
+                    const LinearProgressIndicator(minHeight: 2)
+                  else
+                    const SizedBox(height: 2),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      runSpacing: 12,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          sections[widget.section].label,
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        Wrap(
+                          spacing: 6,
+                          children: [
+                            for (final choice in ['all', 'system', 'flatpak'])
+                              ChoiceChip(
+                                label: Text(
+                                  choice == 'all'
+                                      ? 'All sources'
+                                      : catalog.sourceName(choice),
+                                ),
+                                selected: choice == source,
+                                onSelected: (_) => _filter(choice),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (warnings > 0 || updateView)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
+                      child: Text(
+                        updateView
+                            ? 'Cached results only. Refresh to check PackageKit and downloaded Flatpak updates.'
+                            : 'Some sources are incomplete. See Sources for details.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  Expanded(
+                    child: rows.isEmpty
+                        ? Center(
+                            child: Text(
+                              loading
+                                  ? 'Reading the local catalog…'
+                                  : text.text.isNotEmpty
+                                  ? 'No apps match this search.'
+                                  : updateView
+                                  ? 'No known updates in this snapshot.'
+                                  : 'No apps in this view. Check Sources for availability.',
+                            ),
+                          )
+                        : ResponsiveLayoutBuilder(
+                            builder: (context) {
+                              final layout = ResponsiveLayout.of(context);
+                              return NotificationListener<ScrollNotification>(
+                                onNotification: (event) {
+                                  if (event is ScrollStartNotification)
+                                    profile.mark('scroll-start');
+                                  if (event is ScrollEndNotification)
+                                    profile.mark('scroll-end');
+                                  return false;
+                                },
+                                child: GridView.builder(
+                                  key: const ValueKey('app-grid'),
+                                  controller: scroll,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    4,
+                                    24,
+                                    24,
+                                  ),
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: layout.cardColumnCount,
+                                        mainAxisExtent:
+                                            layout.cardSize.height *
+                                            MediaQuery.textScalerOf(context)
+                                                .scale(1)
+                                                .clamp(1.0, 2.0),
+                                        crossAxisSpacing: kSpacingSmall,
+                                        mainAxisSpacing: kSpacingSmall,
+                                      ),
+                                  itemCount: rows.length,
+                                  itemBuilder: (context, i) {
+                                    final row = rows[i];
+                                    final labels = (row['sources'] as List)
+                                        .cast<String>()
+                                        .map(catalog.sourceName)
+                                        .join('  ·  ');
+                                    return AppCard(
+                                      key: ValueKey(row['id']),
+                                      title: AppTitle(
+                                        title: row['name'] as String,
+                                        showPublisher: false,
+                                      ),
+                                      summary: row['summary'] as String,
+                                      iconWidget: AppIcon(row),
+                                      footer: Text(
+                                        labels +
+                                            (row['update'] == true
+                                                ? '  ·  Update'
+                                                : row['installed'] == true
+                                                ? '  ·  Installed'
+                                                : ''),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                      ),
+                                      onTap: () => _open(row),
+                                    );
+                                  },
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class AppIcon extends StatelessWidget {
+  const AppIcon(this.row, {super.key});
+  final RecordMap row;
+
+  @override
+  Widget build(BuildContext context) {
+    final path = row['icon'] as String;
+    final name = row['name'] as String;
+    final c = Theme.of(context).colorScheme;
+    final fallback = Container(
+      width: kIconSize,
+      height: kIconSize,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: c.primaryContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        name.isNotEmpty ? name.characters.first.toUpperCase() : '?',
+        style: Theme.of(context).textTheme.headlineSmall
+            ?.copyWith(color: c.onPrimaryContainer),
+      ),
+    );
+    return path.isEmpty
+        ? fallback
+        : Image.file(
+            File(path),
+            width: kIconSize,
+            height: kIconSize,
+            cacheWidth: 112,
+            frameBuilder: (_, child, frame, _) =>
+                frame == null ? fallback : child,
+            errorBuilder: (_, object, trace) => fallback,
+          );
+  }
+}
+
+class _Sources extends StatelessWidget {
+  const _Sources(this.catalog);
+  final Catalog catalog;
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(28),
+    children: [
+      Text(
+        'Where apps come from',
+        style: Theme.of(context).textTheme.headlineSmall,
+      ),
+      const SizedBox(height: 16),
+      const Text(
+        'System packages use the distribution’s PackageKit backend. Flatpak sources stay separate per installation, remote and branch.',
+      ),
+      const SizedBox(height: 20),
+      if (catalog.busy) const LinearProgressIndicator(minHeight: 2),
+      for (final source in catalog.sources)
+        Card(
+          child: ListTile(
+            contentPadding: const EdgeInsets.all(16),
+            leading: Icon(
+              source['provider'] == 'flatpak'
+                  ? YaruIcons.package_flatpak
+                  : YaruIcons.package,
+            ),
+            title: Text(
+              [
+                catalog.sourceName(source['provider'] as String),
+                source['backend'] as String,
+              ].where((s) => s.isNotEmpty).join('  ·  '),
+            ),
+            subtitle: Text(
+              [
+                if (source['synced'] != null)
+                  'Last read: ' +
+                      DateTime.fromMillisecondsSinceEpoch(
+                        (source['synced'] as int) * 1000,
+                      ).toLocal().toString(),
+                if (source['warning'] != '') source['warning'] as String,
+              ].join('\n'),
+            ),
+          ),
+        ),
+      const SizedBox(height: 24),
+      const Text(
+        'Preview build · No software changes are made. Missing metadata is not downloaded automatically.',
+      ),
+    ],
+  );
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=GOFR App Center
+GenericName=Software Store
+Comment=Browse system packages and Flatpak applications
+Exec=gofr-app-center
+Icon=io.github.GlitchSlayed.GofrAppCenter
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.GlitchSlayed.GofrAppCenter
+Categories=Settings;PackageManager;
+Keywords=Software;Store;Flatpak;RPM;PackageKit;DNF;Applications;

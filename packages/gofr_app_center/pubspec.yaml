@@ -1,0 +1,22 @@
+name: gofr_app_center
+description: GOFR edition of Ubuntu App Center for PackageKit and Flatpak
+version: 0.1.0-dev.1
+publish_to: "none"
+
+environment:
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.50.3"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  handy_window: 0.4.2
+  material_ui: 1.11.1
+  yaru: 12.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

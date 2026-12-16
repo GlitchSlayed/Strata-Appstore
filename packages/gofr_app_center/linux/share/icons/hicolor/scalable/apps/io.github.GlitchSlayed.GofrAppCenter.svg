@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>GOFR App Center</title>
+  <defs>
+    <linearGradient id="bag" x2=".45" y2="1">
+      <stop stop-color="#36dbc4"/><stop offset="1" stop-color="#007a72"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".7" y2="0">
+      <stop stop-color="#004e5e"/><stop offset="1" stop-color="#008f8b"/>
+    </linearGradient>
+  </defs>
+  <path fill="#01474f" d="M13 43q0-10 10-10h82q10 0 10 10v62q0 13-13 13H26q-13 0-13-13z"/>
+  <path fill="url(#bag)" d="M13 40q0-10 10-10h82q10 0 10 10v60q0 13-13 13H26q-13 0-13-13z"/>
+  <path fill="url(#fold)" d="M13 72 51 89 115 46v54q0 13-13 13H26q-13 0-13-13z"/>
+  <path fill="none" stroke="#003c48" stroke-width="9" stroke-linecap="round" d="M43 41v-8a21 21 0 0 1 42 0v8"/>
+  <path fill="none" stroke="#bbfff0" stroke-width="5" stroke-linecap="round" d="M43 39v-8a21 21 0 0 1 42 0v8"/>
+  <g fill="#effffc">
+    <rect x="42" y="55" width="19" height="19" rx="5"/>
+    <rect x="42" y="80" width="19" height="19" rx="5"/>
+    <rect x="67" y="80" width="19" height="19" rx="5"/>
+  </g>
+  <rect fill="#ffdc88" x="68" y="54" width="19" height="19" rx="5" transform="rotate(18 77.5 63.5)"/>
+</svg>
