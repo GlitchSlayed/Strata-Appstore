@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:gofr_app_center/catalog.dart';
+import 'package:gofr_app_center/store/transaction_review.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/catalog_page.dart';
 import 'package:gofr_app_center/widgets/app_title.dart';
@@ -30,23 +31,48 @@ class _AppDetailsState extends State<AppDetails> {
   int selected = 0;
   String? error;
   String? preview;
+  bool preparing = false;
+  int lastRevision = -1;
 
   @override
   void initState() {
     super.initState();
+    lastRevision = widget.catalog.revision;
+    widget.catalog.addListener(_changed);
     _fetch();
   }
 
-  Future<void> _fetch() async {
+  void _changed() {
+    if (!mounted) return;
+    if (widget.catalog.revision != lastRevision) {
+      lastRevision = widget.catalog.revision;
+      _fetch(keepSource: true);
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.catalog.removeListener(_changed);
+    super.dispose();
+  }
+
+  Future<void> _fetch({bool keepSource = false}) async {
+    final previous = keepSource && variants.isNotEmpty
+        ? variants[selected]['variant']
+        : null;
     try {
       final data = await widget.catalog.send('details', {'app': widget.id});
       if (!mounted) return;
       setState(() {
         variants = (data['variants'] as List).cast<RecordMap>();
         final match = variants.indexWhere(
-          (v) => v['provider'] == widget.preferred,
+          (v) => previous == null
+              ? v['provider'] == widget.preferred
+              : v['variant'] == previous,
         );
         selected = match < 0 ? 0 : match;
+        error = null;
       });
       widget.profile.afterFrame('details-built');
     } catch (e) {
@@ -55,26 +81,56 @@ class _AppDetailsState extends State<AppDetails> {
   }
 
   Future<void> _review(String action) async {
-    final index = selected;
+    if (preparing || widget.catalog.transactionBusy) return;
+    final catalog = widget.catalog;
+    final source = variants[selected];
+    final native = catalog.supportsTransactionPlan(
+      source['provider'] as String,
+    );
+    setState(() {
+      preparing = true;
+      preview = null;
+    });
     try {
-      final response = await widget.catalog.send('preview', {
-        'app': widget.id,
-        'variant': variants[index]['variant'],
-        'action': action,
-      });
-      if (!mounted || index != selected) return;
-      setState(() {
-        preview =
-            'Review only: ' +
-            action +
-            ' ' +
-            (response['target'] as String) +
-            ' (' +
-            (response['scope'] as String) +
-            '). No changes were made.';
-      });
+      final response = await catalog.send(
+        native ? 'plan_transaction' : 'preview',
+        {'app': widget.id, 'variant': source['variant'], 'action': action},
+      );
+      if (!mounted ||
+          variants.isEmpty ||
+          source['variant'] != variants[selected]['variant']) {
+        if (response['ticket'] case final String ticket) {
+          await catalog.dismissTransaction(ticket);
+        }
+        return;
+      }
+      if (native) {
+        final result = await Navigator.of(context, rootNavigator: true)
+            .push<bool>(
+              MaterialPageRoute(
+                builder: (_) => TransactionReview(
+                  plan: TransactionPlan(response),
+                  catalog: catalog,
+                ),
+              ),
+            );
+        if (mounted && result == true) {
+          preview = 'Package change reported complete. Checking the installed app catalog.';
+          await _fetch(keepSource: true);
+        }
+      } else {
+        setState(() {
+          preview =
+              'Review only: $action ${response['target']} (${response['scope']}). No changes were made.';
+        });
+      }
     } catch (e) {
-      if (mounted && index == selected) setState(() => preview = e.toString());
+      if (mounted)
+        setState(
+          () => preview = e is CatalogRequestError ? e.message : e.toString(),
+        );
+    } finally {
+      if (mounted) setState(() => preparing = false);
     }
   }
 
@@ -83,6 +139,13 @@ class _AppDetailsState extends State<AppDetails> {
     final row = variants.isEmpty ? null : variants[selected];
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: theme.hintColor);
+    final native =
+        row != null &&
+        widget.catalog.supportsTransactionPlan(row['provider'] as String);
+    final awaiting =
+        preparing ||
+        widget.catalog.transactionBusy ||
+        (native && widget.catalog.busy);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -122,18 +185,25 @@ class _AppDetailsState extends State<AppDetails> {
                             children: [
                               if (row['installed'] == false)
                                 FilledButton(
-                                  onPressed: () => _review('install'),
+                                  onPressed: awaiting
+                                      ? null
+                                      : () => _review('install'),
                                   child: const Text('Review install'),
                                 ),
                               if (row['installed'] == true &&
-                                  row['update'] != null)
+                                  (row['update'] != null ||
+                                      native && row['provider'] == 'flatpak'))
                                 FilledButton(
-                                  onPressed: () => _review('update'),
+                                  onPressed: awaiting
+                                      ? null
+                                      : () => _review('update'),
                                   child: const Text('Review update'),
                                 ),
                               if (row['installed'] == true)
                                 OutlinedButton(
-                                  onPressed: () => _review('remove'),
+                                  onPressed: awaiting
+                                      ? null
+                                      : () => _review('remove'),
                                   child: const Text('Review removal'),
                                 ),
                             ],
@@ -186,19 +256,26 @@ class _AppDetailsState extends State<AppDetails> {
                               ].where((s) => s != '').join('  ·  '),
                               style: theme.textTheme.bodySmall,
                             ),
-                            onChanged: (value) {
-                              if (value != null)
-                                setState(() {
-                                  selected = value;
-                                  preview = null;
-                                });
-                            },
+                            onChanged: preparing
+                                ? null
+                                : (value) {
+                                    if (value != null)
+                                      setState(() {
+                                        selected = value;
+                                        preview = null;
+                                      });
+                                  },
                           ),
                       ],
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      preview ?? 'Read-only preview. Package operations are not enabled.',
+                      preview ??
+                          (preparing
+                              ? 'Checking the selected source…'
+                              : native
+                              ? 'Experimental mode. Review consults the native package sources before any software changes.'
+                              : 'Read-only preview. Package operations are not enabled for this source.'),
                       style: muted,
                     ),
                   ],

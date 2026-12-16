@@ -8,10 +8,28 @@ import 'package:gofr_app_center/profile.dart';
 
 typedef RecordMap = Map<String, dynamic>;
 
-/// One private helper; the protocol has no package-changing command.
+class CatalogRequestError implements Exception {
+  const CatalogRequestError(this.message, {this.code, this.uncertain = false});
+  final String message;
+  final String? code;
+  final bool uncertain;
+  @override
+  String toString() => message;
+}
+
+/// One private, read-only-by-default catalog helper.
 class Catalog extends ChangeNotifier {
-  Catalog({this.profile});
+  Catalog({this.profile, this.experimentalTransactions = false});
   final Profile? profile;
+  final bool experimentalTransactions;
+  Set<String> transactionProviders = const {};
+  String? transactionWarning;
+  String transactionPhase = 'idle';
+  int? transactionPercentage;
+  bool confirming = false;
+  bool get transactionBusy => transactionPhase != 'idle' || confirming;
+  bool supportsTransactionPlan(String provider) =>
+      transactionProviders.contains(provider);
 
   String sourceName(String source) {
     if (source == 'flatpak') return 'Flatpak';
@@ -67,6 +85,7 @@ class Catalog extends ChangeNotifier {
         '-I',
         bridge.path,
         '--serve',
+        if (experimentalTransactions) '--experimental-transactions',
       ]);
       if (_closed) {
         worker.kill();
@@ -109,12 +128,22 @@ class Catalog extends ChangeNotifier {
       ready = true;
       profile?.mark('catalog-ready');
       sources = (event['sources'] as List).cast<RecordMap>();
+      transactionProviders =
+          (event['transaction_providers'] as List? ?? const [])
+              .cast<String>()
+              .toSet();
+      transactionWarning = event['transaction_warning'] as String?;
+      if (transactionWarning == '') transactionWarning = null;
       notifyListeners();
       if (fresh(DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
         profile?.mark('cache-fresh');
       } else {
         unawaited(refresh());
       }
+    } else if (event['event'] == 'transaction') {
+      transactionPhase = event['phase'] as String;
+      transactionPercentage = event['percentage'] as int?;
+      notifyListeners();
     } else if (event['event'] == 'refresh') {
       busy = event['busy'] as bool;
       profile?.mark('catalog-refresh', {
@@ -130,7 +159,13 @@ class Catalog extends ChangeNotifier {
       final request = _requests.remove(event['id']);
       if (request == null) return;
       if (event['error'] != null) {
-        request.completeError(StateError(event['error'] as String));
+        request.completeError(
+          CatalogRequestError(
+            event['error'] as String,
+            code: event['error_code'] as String?,
+            uncertain: event['uncertain'] == true,
+          ),
+        );
       } else {
         request.complete(event['data'] as RecordMap);
       }
@@ -150,13 +185,39 @@ class Catalog extends ChangeNotifier {
       _requests.remove(id);
       response.completeError(err);
     }
+    if (op == 'confirm_transaction') return response.future;
     return response.future.timeout(
-      const Duration(seconds: 12),
+      Duration(seconds: op == 'plan_transaction' ? 45 : 12),
       onTimeout: () {
         _requests.remove(id);
         throw TimeoutException('The local catalog did not respond.');
       },
     );
+  }
+
+  Future<RecordMap> confirmTransaction(String ticket) async {
+    if (confirming || transactionProviders.isEmpty) {
+      throw const CatalogRequestError(
+        'Another review is active or package operations are disabled.',
+      );
+    }
+    confirming = true;
+    notifyListeners();
+    try {
+      return await send('confirm_transaction', {'ticket': ticket});
+    } finally {
+      confirming = false;
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  Future<void> dismissTransaction(String ticket) async {
+    if (!ready || _closed) return;
+    try {
+      await send('dismiss_transaction', {'ticket': ticket});
+    } catch (_) {
+      // Unused, expired or already discarded tickets never commit.
+    }
   }
 
   Future<void> _loadStatus() async {
@@ -172,11 +233,15 @@ class Catalog extends ChangeNotifier {
   }
 
   Future<void> refresh({bool updates = false}) async {
-    if (!ready || busy || _closed) return;
+    if (!ready || busy || transactionBusy || _closed) return;
     busy = true;
     notifyListeners();
     try {
-      await send('refresh', {'updates': updates});
+      final response = await send('refresh', {'updates': updates});
+      if (!_closed && response['started'] == false) {
+        busy = false;
+        notifyListeners();
+      }
     } catch (err) {
       _fail(err.toString());
     }
@@ -188,17 +253,33 @@ class Catalog extends ChangeNotifier {
     busy = false;
     error = reason;
     for (final response in _requests.values) {
-      response.completeError(StateError(reason));
+      response.completeError(
+        CatalogRequestError(reason, uncertain: confirming),
+      );
     }
     _requests.clear();
-    _worker?.kill();
+    _endWorker();
     notifyListeners();
+  }
+
+  void _endWorker() {
+    final worker = _worker;
+    if (worker == null) return;
+    if (confirming || transactionPhase == 'applying') {
+      // Closing a window is not permission to kill a live native operation.
+      // EOF revokes unsubmitted reviews and lets an in-flight one finish.
+      unawaited(
+        worker.stdin.close().then<void>((_) {}, onError: (Object _) {}),
+      );
+    } else {
+      worker.kill();
+    }
   }
 
   @override
   void dispose() {
     _closed = true;
-    _worker?.kill();
+    _endWorker();
     for (final response in _requests.values) {
       response.completeError(StateError('Window closed'));
     }

@@ -236,7 +236,8 @@ class _CatalogPageState extends State<CatalogPage> {
                 ),
           actions: [
             YaruIconButton(
-              onPressed: !catalog.ready || catalog.busy
+              onPressed:
+                  !catalog.ready || catalog.busy || catalog.transactionBusy
                   ? null
                   : () => catalog.refresh(updates: true),
               icon: const Icon(YaruIcons.refresh, size: 18),
@@ -550,8 +551,11 @@ class _Sources extends StatelessWidget {
         ],
       ),
       const SizedBox(height: 24),
-      const Text(
-        'Preview build · No software changes are made. Missing metadata is not downloaded automatically.',
+      if (catalog.transactionWarning case final String warning) Text(warning),
+      Text(
+        catalog.transactionProviders.isEmpty
+            ? 'Read-only launch. Missing metadata is not downloaded automatically.'
+            : 'Experimental package reviews are on. No app is changed until you visibly approve a native plan.',
       ),
     ],
   );

@@ -1,6 +1,6 @@
 name: gofr_app_center
 description: GOFR edition of Ubuntu App Center for PackageKit and Flatpak
-version: 0.1.0-dev.1
+version: 0.1.0-dev.2
 publish_to: "none"
 
 environment:

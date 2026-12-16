@@ -14,7 +14,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
 
 class Fixture extends Catalog {
-  Fixture() {
+  Fixture({
+    this.transactionEnabled = false,
+    this.transactionExecutable = true,
+    this.ttl = 90,
+  }) {
+    if (transactionEnabled) transactionProviders = {'system', 'flatpak'};
     ready = true;
     sources = [
       {'provider': 'system', 'backend': 'dnf5', 'warning': '', 'synced': null},
@@ -27,7 +32,13 @@ class Fixture extends Catalog {
     ];
   }
 
+  final bool transactionEnabled, transactionExecutable;
+  final int ttl;
   final operations = <String>[];
+  final sent = <RecordMap>[];
+  final windowProtection = <bool>[];
+  final transactionDone = Completer<RecordMap>();
+  static const fakeTicket = 'test-only-never-native-commit-000';
   final terms = <String>[];
   final delayed = Completer<RecordMap>();
   static const examples = [
@@ -52,6 +63,7 @@ class Fixture extends Catalog {
   @override
   Future<RecordMap> send(String op, [RecordMap data = const {}]) async {
     operations.add(op);
+    sent.add({'op': op, ...data});
     switch (op) {
       case 'search':
         final term = data['text'] as String;
@@ -108,6 +120,59 @@ class Fixture extends Catalog {
               },
           ],
         };
+      case 'plan_transaction':
+        final system = data['variant'] == 'system';
+        final action = data['action'] as String;
+        final pkg = system
+            ? 'gimp;3.0-1;x86_64;fedora'
+            : 'app/org.gimp.GIMP/x86_64/stable';
+        return {
+          'application': 'GIMP',
+          'backend': system ? 'PackageKit · DNF5' : 'libflatpak',
+          'provider': system ? 'system' : 'flatpak',
+          'scope': system ? 'system:x86_64' : 'user',
+          'action': action,
+          'note': transactionExecutable
+              ? 'Flatpak rechecks this exact plan before deploying.'
+              : 'This plan is review-only.',
+          'changes': [
+            {
+              'name': system ? 'gimp' : 'org.gimp.GIMP',
+              'action': action,
+              'target': pkg,
+              'primary': true,
+              'arch': 'x86_64',
+              'branch': system ? '' : 'stable',
+              'origin': system ? 'fedora' : 'flathub',
+              'version': system ? '3.0-1' : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
+              'previous_version': system ? '2.10-1' : '',
+            },
+            if (action == 'install')
+              {
+                'name': 'org.gnome.Platform',
+                'action': 'install',
+                'target': 'runtime/org.gnome.Platform/x86_64/47',
+                'primary': false,
+                'arch': 'x86_64',
+                'branch': '47',
+                'origin': 'flathub',
+                'version': 'cfefe40f00000000000000000000000000000000000000000000000000000000',
+                'previous_version': '',
+              },
+          ],
+          'dependency_count': action == 'install' ? 1 : 0,
+          'download_bytes': action == 'install' ? 48729328 : 0,
+          'executable': transactionExecutable,
+          'ticket': transactionExecutable ? fakeTicket : null,
+          'valid_seconds': transactionExecutable ? ttl : null,
+        };
+      case 'confirm_transaction':
+        transactionPhase = 'applying';
+        transactionPercentage = 37;
+        notifyListeners();
+        return transactionDone.future;
+      case 'dismiss_transaction':
+        return {'dismissed': true};
       case 'preview':
         return {
           'target': 'app/org.gimp.GIMP/x86_64/stable',
@@ -128,7 +193,9 @@ class Fixture extends Catalog {
 Future<(GlobalKey, Fixture)> open(
   WidgetTester tester, {
   double width = 1240,
+  Fixture? sample,
 }) async {
+  final fixture = sample ?? Fixture();
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 840);
   tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
@@ -138,23 +205,25 @@ Future<(GlobalKey, Fixture)> open(
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const methods = MethodChannel('yaru_window');
-  messenger.setMockMethodCallHandler(
-    methods,
-    (call) async => call.method == 'state'
-        ? <String, dynamic>{
-            'active': true,
-            'closable': true,
-            'maximizable': true,
-            'minimizable': true,
-            'visible': true,
-          }
-        : null,
-  );
+  messenger.setMockMethodCallHandler(methods, (call) async {
+    if (call.method == 'setClosable') {
+      fixture.windowProtection.add((call.arguments as List).last as bool);
+    }
+    if (call.method == 'state') {
+      return <String, dynamic>{
+        'active': true,
+        'closable': true,
+        'maximizable': true,
+        'minimizable': true,
+        'visible': true,
+      };
+    }
+    return null;
+  });
   addTearDown(() => messenger.setMockMethodCallHandler(methods, null));
   const channel = MethodChannel('yaru_window/events');
   messenger.setMockMethodCallHandler(channel, (call) async => null);
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-  final fixture = Fixture();
   if (Platform.environment.containsKey('GOFR_TEST_ICONS')) {
     await tester.pumpWidget(
       const Directionality(textDirection: TextDirection.ltr, child: SizedBox()),
@@ -190,7 +259,9 @@ Future<(GlobalKey, Fixture)> open(
             bottom: 22,
             child: IgnorePointer(
               child: Text(
-                blue
+                fixture.transactionEnabled
+                    ? 'SAMPLE CATALOG · MOCK PACKAGE SERVICE'
+                    : blue
                     ? 'SAMPLE CATALOG\nYARU · ADWAITA BLUE'
                     : 'SAMPLE CATALOG\nYARU · DEFAULT DARK',
                 textDirection: TextDirection.ltr,
@@ -229,7 +300,157 @@ Future<void> capture(WidgetTester tester, GlobalKey key, String name) async {
   });
 }
 
+Future<(GlobalKey, Fixture)> openReview(
+  WidgetTester tester, {
+  bool executable = true,
+  int lifetime = 90,
+  bool system = false,
+}) async {
+  final result = await open(
+    tester,
+    sample: Fixture(
+      transactionEnabled: true,
+      transactionExecutable: executable,
+      ttl: lifetime,
+    ),
+  );
+  await tester.tap(find.text('GIMP'));
+  await tester.pumpAndSettle();
+  if (!system) {
+    await tester.tap(find.textContaining('flathub'));
+    await tester.pumpAndSettle();
+  }
+  await tester.tap(find.text(system ? 'Review removal' : 'Review install'));
+  await tester.pumpAndSettle();
+  return result;
+}
+
 void main() {
+  const confirmKey = ValueKey('confirm-package-changes');
+
+  testWidgets(
+    'shows exact reviewed Flatpak and dependency; cancel does not apply',
+    (tester) async {
+      final (key, fixture) = await openReview(tester);
+      expect(find.text('Install GIMP'), findsOneWidget);
+      expect(find.textContaining('Current user'), findsOneWidget);
+      expect(find.textContaining('Dependencies: 1'), findsOneWidget);
+      expect(
+        find.textContaining('flathub  ·  x86_64  ·  stable'),
+        findsOneWidget,
+      );
+      expect(find.text('Install org.gnome.Platform'), findsOneWidget);
+      expect(
+        find.textContaining('cfefe40f', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        fixture.operations.where((s) => s == 'confirm_transaction'),
+        isEmpty,
+      );
+      await tester.tap(find.text('Details').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Exact commit'), findsOneWidget);
+      expect(find.textContaining('ab18f3f2', findRichText: true), findsWidgets);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await capture(tester, key, 'GOFR-Transaction-Review');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(fixture.operations, [
+        'search',
+        'details',
+        'plan_transaction',
+        'dismiss_transaction',
+      ]);
+      expect(fixture.sent.last['ticket'], Fixture.fakeTicket);
+    },
+  );
+
+  testWidgets('confirm is explicit, consumed once and guarded while applying', (
+    tester,
+  ) async {
+    final (_, fixture) = await openReview(tester);
+    final button = find.byKey(confirmKey);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.tap(button);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      fixture.operations.where((s) => s == 'confirm_transaction').length,
+      1,
+    );
+    expect(fixture.sent.last, {
+      'op': 'confirm_transaction',
+      'ticket': Fixture.fakeTicket,
+    });
+    expect(fixture.confirming, isTrue);
+    expect(find.text('Applying the reviewed change…'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text('Applying the reviewed change…'), findsOneWidget);
+    expect(fixture.windowProtection, [false]);
+    fixture.transactionDone.complete({'status': 'applied'});
+    await tester.pumpAndSettle();
+    expect(fixture.confirming, isFalse);
+    expect(fixture.windowProtection, [false, true]);
+    expect(
+      find.textContaining('Applied changes were verified'),
+      findsOneWidget,
+    );
+    expect(find.byKey(confirmKey), findsNothing);
+  });
+
+  testWidgets('uncertain native completion does not retry or report success', (
+    tester,
+  ) async {
+    final (_, fixture) = await openReview(tester);
+    final button = find.byKey(confirmKey);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    fixture.transactionDone.completeError(
+      const CatalogRequestError('Connection lost.', uncertain: true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('state may have changed'), findsOneWidget);
+    expect(find.textContaining('Applied changes were verified'), findsNothing);
+    expect(find.byKey(confirmKey), findsNothing);
+    expect(
+      fixture.operations.where((s) => s == 'confirm_transaction').length,
+      1,
+    );
+  });
+
+  testWidgets('review-only RPM removal shows plan but no confirm', (
+    tester,
+  ) async {
+    final (_, fixture) = await openReview(
+      tester,
+      system: true,
+      executable: false,
+    );
+    expect(find.text('Remove GIMP'), findsOneWidget);
+    expect(
+      find.textContaining('System packages  ·  PackageKit'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('review-only'), findsOneWidget);
+    expect(find.byKey(confirmKey), findsNothing);
+    expect(fixture.operations.contains('confirm_transaction'), isFalse);
+  });
+
+  testWidgets('expired review removes confirmation without changing software', (
+    tester,
+  ) async {
+    final (_, fixture) = await openReview(tester, lifetime: 3);
+    expect(find.byKey(confirmKey), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byKey(confirmKey), findsNothing);
+    expect(find.textContaining('plan has expired'), findsOneWidget);
+    expect(fixture.operations.contains('confirm_transaction'), isFalse);
+  });
+
   test('reuse only complete recent snapshots, recognize enrolled backends', () {
     final c = Fixture();
     addTearDown(c.dispose);

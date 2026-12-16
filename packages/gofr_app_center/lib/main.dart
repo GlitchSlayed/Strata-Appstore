@@ -11,7 +11,10 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final profile = Profile()..mark('dart-entry');
   profile.watchFrames();
-  final catalog = Catalog(profile: profile);
+  final catalog = Catalog(
+    profile: profile,
+    experimentalTransactions: args.contains('--experimental-transactions'),
+  );
   unawaited(catalog.start());
   await YaruWindowTitleBar.ensureInitialized();
   final index = args.indexOf('--search');

@@ -53,13 +53,18 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
   }
 
   void goBack() {
-    final state = details.currentState;
-    if (state != null && state.canPop()) {
-      state.maybePop();
+    if (widget.catalog.confirming) return;
+    final root = navigator.currentState;
+    if (root != null && root.canPop()) {
+      root.maybePop();
     } else {
-      navigator.currentState?.maybePop();
+      details.currentState?.maybePop();
     }
   }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async =>
+      widget.catalog.confirming ? AppExitResponse.cancel : AppExitResponse.exit;
 
   @override
   void dispose() {
@@ -76,6 +81,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
     child: CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyQ, control: true): () {
+          if (widget.catalog.confirming) return;
           unawaited(
             ServicesBinding.instance.exitApplication(AppExitType.cancelable),
           );

@@ -25,9 +25,9 @@ bool handle_command_line(int argc, char** argv, int* exit_status) {
 
   const char* name = executable_name(argv[0]);
   static const char help[] =
-      "Usage: %s [--search QUERY | --installed | --updates]\n"
+      "Usage: %s [--search QUERY | --installed | --updates] [--experimental-transactions]\n"
       "GOFR App Center: browse PackageKit and Flatpak sources.\n"
-      "This preview never installs, removes or upgrades software.\n";
+      "Read-only by default. The experimental flag allows reviewed operations on supported sources.\n";
   const int written = fprintf(stdout, help, name);
   if (written < 0 || fflush(stdout) != 0) {
     *exit_status = 1;
