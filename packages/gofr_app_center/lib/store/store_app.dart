@@ -17,12 +17,14 @@ class StoreApp extends StatefulWidget {
   const StoreApp({
     required this.catalog,
     required this.profile,
+    this.themeData = const YaruThemeData(),
     this.initialQuery = '',
     this.initialIndex = 0,
     super.key,
   });
 
   final Catalog catalog;
+  final YaruThemeData themeData;
   final Profile profile;
   final String initialQuery;
   final int initialIndex;
@@ -33,6 +35,7 @@ class StoreApp extends StatefulWidget {
 
 class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
+  final details = GlobalKey<NavigatorState>();
   late Locale locale;
 
   @override
@@ -49,7 +52,14 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
     if (value != locale) setState(() => locale = value);
   }
 
-  void goBack() => navigator.currentState?.maybePop();
+  void goBack() {
+    final state = details.currentState;
+    if (state != null && state.canPop()) {
+      state.maybePop();
+    } else {
+      navigator.currentState?.maybePop();
+    }
+  }
 
   @override
   void dispose() {
@@ -73,6 +83,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): goBack,
       },
       child: YaruTheme(
+        data: widget.themeData,
         builder: (context, yaru, child) => MaterialApp(
           title: 'GOFR App Center',
           theme: yaru.theme.customize(locale: locale),
@@ -96,7 +107,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
               PointerDeviceKind.trackpad,
             },
           ),
-          home: _StoreAppHome(widget),
+          home: _StoreAppHome(widget, details),
         ),
       ),
     ),
@@ -104,7 +115,8 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
 }
 
 class _StoreAppHome extends StatelessWidget {
-  const _StoreAppHome(this.app);
+  const _StoreAppHome(this.app, this.navigatorKey);
+  final GlobalKey<NavigatorState> navigatorKey;
   final StoreApp app;
 
   @override
@@ -112,10 +124,15 @@ class _StoreAppHome extends StatelessWidget {
     final textScalar = MediaQuery.textScalerOf(context);
     return Scaffold(
       body: YaruMasterDetailPage(
+        navigatorKey: navigatorKey,
         length: sections.length,
         initialIndex: app.initialIndex,
         tileBuilder: (context, index, selected, width) => NavigationTile(
-          leading: Icon(sections[index].icon),
+          leading: Icon(
+            index == 0 && selected
+                ? YaruIcons.compass_filled
+                : sections[index].icon,
+          ),
           title: Text(sections[index].label),
         ),
         pageBuilder: (context, index) => CatalogPage(

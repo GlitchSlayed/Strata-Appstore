@@ -63,6 +63,15 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.db.search(**kwargs)
 
+    def test_collection_only_uses_matching_apps_and_respects_source(self):
+        modified = dataclasses.replace(FLAT, name="Graphics", component="org.example.Graphics")
+        self.db.replace("flatpak", [modified])
+        base = {"op":"search", "feature":True}
+        self.assertEqual(self.service.handle(base)["feature"][0]["id"], modified.group)
+        self.assertFalse(self.service.handle({**base, "source":"system"})["feature"])
+        for patch in ({"text":"calc"}, {"view":"installed"}, {"offset":5}):
+            self.assertNotIn("feature", self.service.handle({**base, **patch}))
+
     def test_paging_and_refresh_are_stable(self):
         entries = [dataclasses.replace(RPM, component=f"io.gofr.Suite{i}", name=f"Suite {i:02d}")
                    for i in reversed(range(17))]

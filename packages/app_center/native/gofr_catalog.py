@@ -496,9 +496,16 @@ class Bridge:
     def handle(self, message):
         op = message.get("op")
         if op == "search":
-            return self.catalog.search(message.get("text", ""), message.get("view", "all"),
+            page = self.catalog.search(message.get("text", ""), message.get("view", "all"),
                                        message.get("source", "all"), message.get("offset", 0),
                                        message.get("limit", 40))
+            if (message.get("feature") is True and not message.get("text")
+                    and not message.get("offset") and message.get("view", "all") == "all"):
+                # Only advertise a collection when the user's current sources
+                # contain matching apps. Same query as the banner action.
+                page["feature"] = self.catalog.search(
+                    "graphics", provider=message.get("source", "all"), limit=3)["rows"]
+            return page
         if op == "details":
             return {"variants": self.catalog.details(message["app"])}
         if op == "status":

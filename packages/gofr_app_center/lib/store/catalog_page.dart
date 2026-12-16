@@ -9,6 +9,7 @@ import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/details.dart';
 import 'package:gofr_app_center/store/store_pages.dart';
 import 'package:gofr_app_center/widgets/app_card.dart';
+import 'package:gofr_app_center/widgets/category_banner.dart';
 import 'package:gofr_app_center/widgets/app_title.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
@@ -35,6 +36,8 @@ class _CatalogPageState extends State<CatalogPage> {
   final scroll = ScrollController();
   late final text = TextEditingController(text: widget.initialQuery);
   final rows = <RecordMap>[];
+  List<RecordMap> featured = const [];
+  static const choices = ['all', 'system', 'flatpak'];
   Timer? debounce;
   int serial = 0;
   int revision = -1;
@@ -84,7 +87,14 @@ class _CatalogPageState extends State<CatalogPage> {
     setState(() {});
   }
 
-  void _typed(String _) {
+  void _typed(String value) {
+    if (value.length > 256) {
+      final bounded = String.fromCharCodes(value.runes.take(256));
+      text.value = TextEditingValue(
+        text: bounded,
+        selection: TextSelection.collapsed(offset: bounded.length),
+      );
+    }
     if (debounce?.isActive == true || pending)
       profile.mark('search-superseded');
     debounce?.cancel();
@@ -117,6 +127,7 @@ class _CatalogPageState extends State<CatalogPage> {
         'source': source,
         'offset': offset,
         'limit': 48,
+        'feature': view == 'all' && offset == 0 && text.text.trim().isEmpty,
       });
       if (!mounted || generation != serial) {
         profile.mark('stale-dropped', {'ticket': generation});
@@ -124,7 +135,10 @@ class _CatalogPageState extends State<CatalogPage> {
       }
       final data = (page['rows'] as List).cast<RecordMap>();
       setState(() {
-        if (!append) rows.clear();
+        if (!append) {
+          rows.clear();
+          featured = (page['feature'] as List?)?.cast<RecordMap>() ?? const [];
+        }
         rows.addAll(data);
         more = page['more'] as bool;
         pending = false;
@@ -155,13 +169,14 @@ class _CatalogPageState extends State<CatalogPage> {
 
   Future<void> _open(RecordMap row) async {
     profile.mark('details-request');
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AppDetails(
-        catalog: catalog,
-        profile: profile,
-        id: row['id'] as String,
-        preferred: source,
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => AppDetails(
+          catalog: catalog,
+          profile: profile,
+          id: row['id'] as String,
+          preferred: source,
+        ),
       ),
     );
   }
@@ -179,7 +194,10 @@ class _CatalogPageState extends State<CatalogPage> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           if (!sources) {
-            focus.requestFocus();
+            final inner = focus.descendants
+                .where((n) => n.canRequestFocus)
+                .firstOrNull;
+            (inner ?? focus).requestFocus();
             text.selection = TextSelection(
               baseOffset: 0,
               extentOffset: text.text.length,
@@ -200,41 +218,24 @@ class _CatalogPageState extends State<CatalogPage> {
               ? const Text('Software sources')
               : SizedBox(
                   width: kSearchBarWidth,
-                  height: 36,
-                  child: TextField(
+                  child: YaruSearchField(
                     key: const ValueKey('catalog-search'),
+                    autofocus: false,
                     controller: text,
                     focusNode: focus,
                     onChanged: _typed,
-                    inputFormatters: [LengthLimitingTextInputFormatter(256)],
+                    hintText: 'Search apps, packages, and categories',
+                    onClear: () {
+                      if (text.text.isNotEmpty) _typed('');
+                    },
                     onSubmitted: (_) {
                       debounce?.cancel();
                       unawaited(_load());
                     },
-                    decoration: InputDecoration(
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                      hintText: 'Search apps, packages, and categories',
-                      prefixIcon: const Icon(YaruIcons.search, size: 18),
-                      suffixIcon: text.text.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: 'Clear search',
-                              onPressed: () {
-                                text.clear();
-                                _typed('');
-                                focus.requestFocus();
-                              },
-                              icon: const Icon(
-                                YaruIcons.window_close,
-                                size: 16,
-                              ),
-                            ),
-                    ),
                   ),
                 ),
           actions: [
-            IconButton(
+            YaruIconButton(
               onPressed: !catalog.ready || catalog.busy
                   ? null
                   : () => catalog.refresh(updates: true),
@@ -256,7 +257,7 @@ class _CatalogPageState extends State<CatalogPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (loading)
-                    const LinearProgressIndicator(minHeight: 2)
+                    const YaruLinearProgressIndicator(strokeWidth: 2)
                   else
                     const SizedBox(height: 2),
                   Padding(
@@ -271,20 +272,23 @@ class _CatalogPageState extends State<CatalogPage> {
                           style: Theme.of(context).textTheme.headlineSmall
                               ?.copyWith(fontWeight: FontWeight.w600),
                         ),
-                        Wrap(
-                          spacing: 6,
-                          children: [
-                            for (final choice in ['all', 'system', 'flatpak'])
-                              ChoiceChip(
-                                label: Text(
-                                  choice == 'all'
-                                      ? 'All sources'
-                                      : catalog.sourceName(choice),
-                                ),
-                                selected: choice == source,
-                                onSelected: (_) => _filter(choice),
-                              ),
-                          ],
+                        SizedBox(
+                          width: 352,
+                          child: DefaultTabController(
+                            length: choices.length,
+                            initialIndex: choices.indexOf(source),
+                            child: YaruTabBar(
+                              onTap: (index) => _filter(choices[index]),
+                              tabs: [
+                                for (final choice in choices)
+                                  YaruTab(
+                                    label: choice == 'all'
+                                        ? 'All sources'
+                                        : catalog.sourceName(choice),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -323,63 +327,133 @@ class _CatalogPageState extends State<CatalogPage> {
                                     profile.mark('scroll-end');
                                   return false;
                                 },
-                                child: GridView.builder(
+                                child: CustomScrollView(
                                   key: const ValueKey('app-grid'),
                                   controller: scroll,
-                                  padding: const EdgeInsets.fromLTRB(
-                                    24,
-                                    4,
-                                    24,
-                                    24,
-                                  ),
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: layout.cardColumnCount,
-                                        mainAxisExtent:
-                                            layout.cardSize.height *
-                                            MediaQuery.textScalerOf(context)
-                                                .scale(1)
-                                                .clamp(1.0, 2.0),
-                                        crossAxisSpacing: kSpacingSmall,
-                                        mainAxisSpacing: kSpacingSmall,
+                                  slivers: [
+                                    if (featured.isNotEmpty &&
+                                        text.text.trim().isEmpty)
+                                      SliverToBoxAdapter(
+                                        child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            28,
+                                            4,
+                                            28,
+                                            14,
+                                          ),
+                                          child: CategoryBanner(
+                                            items: featured,
+                                            onOpen: _open,
+                                            slogan: 'Graphics & design',
+                                            height:
+                                                172 *
+                                                MediaQuery.textScalerOf(context)
+                                                    .scale(1)
+                                                    .clamp(1.0, 2.0),
+                                            buttonLabel: 'Explore graphics',
+                                            onPressed: () {
+                                              text.text = 'graphics';
+                                              _typed('graphics');
+                                            },
+                                          ),
+                                        ),
                                       ),
-                                  itemCount: rows.length,
-                                  itemBuilder: (context, i) {
-                                    final row = rows[i];
-                                    final labels = (row['sources'] as List)
-                                        .cast<String>()
-                                        .map(catalog.sourceName)
-                                        .join('  ·  ');
-                                    return AppCard(
-                                      key: ValueKey(row['id']),
-                                      title: AppTitle(
-                                        title: row['name'] as String,
-                                        showPublisher: false,
+                                    SliverPadding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        24,
+                                        4,
+                                        24,
+                                        24,
                                       ),
-                                      summary: row['summary'] as String,
-                                      iconWidget: AppIcon(row),
-                                      footer: Text(
-                                        labels +
-                                            (row['update'] == true
-                                                ? '  ·  Update'
-                                                : row['installed'] == true
-                                                ? '  ·  Installed'
-                                                : ''),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .primary,
-                                              fontWeight: FontWeight.w500,
+                                      sliver: SliverGrid.builder(
+                                        gridDelegate:
+                                            SliverGridDelegateWithFixedCrossAxisCount(
+                                              crossAxisCount:
+                                                  layout.cardColumnCount,
+                                              mainAxisExtent:
+                                                  layout.cardSize.height *
+                                                  MediaQuery.textScalerOf(
+                                                    context,
+                                                  ).scale(1).clamp(1.0, 2.0),
+                                              crossAxisSpacing: kSpacingSmall,
+                                              mainAxisSpacing: kSpacingSmall,
                                             ),
+                                        itemCount: rows.length,
+                                        itemBuilder: (context, i) {
+                                          final row = rows[i];
+                                          final labels =
+                                              (row['sources'] as List)
+                                                  .cast<String>()
+                                                  .map(catalog.sourceName)
+                                                  .join('  ·  ');
+                                          return AppCard(
+                                            key: ValueKey(row['id']),
+                                            title: AppTitle(
+                                              title: row['name'] as String,
+                                              showPublisher: false,
+                                            ),
+                                            summary: row['summary'] as String,
+                                            iconWidget: AppIcon(row),
+                                            footer: Row(
+                                              children: [
+                                                Icon(
+                                                  (row['sources'] as List)
+                                                              .first ==
+                                                          'system'
+                                                      ? YaruIcons.package
+                                                      : YaruIcons
+                                                            .package_flatpak,
+                                                  size: 14,
+                                                  color: Theme.of(context)
+                                                      .hintColor,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Flexible(
+                                                  child: Text(
+                                                    labels,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodySmall
+                                                        ?.copyWith(
+                                                          color: Theme.of(
+                                                            context,
+                                                          ).hintColor,
+                                                        ),
+                                                  ),
+                                                ),
+                                                if (row['installed'] == true ||
+                                                    row['update'] == true) ...[
+                                                  const SizedBox(width: 14),
+                                                  Icon(
+                                                    row['update'] == true
+                                                        ? YaruIcons.update
+                                                        : YaruIcons.checkmark,
+                                                    size: 14,
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .primary,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    row['update'] == true
+                                                        ? 'Update'
+                                                        : 'Installed',
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodySmall,
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            onTap: () => _open(row),
+                                          );
+                                        },
                                       ),
-                                      onTap: () => _open(row),
-                                    );
-                                  },
+                                    ),
+                                  ],
                                 ),
                               );
                             },
@@ -445,34 +519,36 @@ class _Sources extends StatelessWidget {
         'System packages use the distribution’s PackageKit backend. Flatpak sources stay separate per installation, remote and branch.',
       ),
       const SizedBox(height: 20),
-      if (catalog.busy) const LinearProgressIndicator(minHeight: 2),
-      for (final source in catalog.sources)
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: Icon(
-              source['provider'] == 'flatpak'
-                  ? YaruIcons.package_flatpak
-                  : YaruIcons.package,
+      if (catalog.busy) const YaruLinearProgressIndicator(strokeWidth: 2),
+      YaruTileList(
+        children: [
+          for (final source in catalog.sources)
+            YaruListTile.square(
+              contentPadding: const EdgeInsets.all(16),
+              leading: Icon(
+                source['provider'] == 'flatpak'
+                    ? YaruIcons.package_flatpak
+                    : YaruIcons.package,
+              ),
+              title: Text(
+                [
+                  catalog.sourceName(source['provider'] as String),
+                  source['backend'] as String,
+                ].where((s) => s.isNotEmpty).join('  ·  '),
+              ),
+              subtitle: Text(
+                [
+                  if (source['synced'] != null)
+                    'Last read: ' +
+                        DateTime.fromMillisecondsSinceEpoch(
+                          (source['synced'] as int) * 1000,
+                        ).toLocal().toString(),
+                  if (source['warning'] != '') source['warning'] as String,
+                ].join('\n'),
+              ),
             ),
-            title: Text(
-              [
-                catalog.sourceName(source['provider'] as String),
-                source['backend'] as String,
-              ].where((s) => s.isNotEmpty).join('  ·  '),
-            ),
-            subtitle: Text(
-              [
-                if (source['synced'] != null)
-                  'Last read: ' +
-                      DateTime.fromMillisecondsSinceEpoch(
-                        (source['synced'] as int) * 1000,
-                      ).toLocal().toString(),
-                if (source['warning'] != '') source['warning'] as String,
-              ].join('\n'),
-            ),
-          ),
-        ),
+        ],
+      ),
       const SizedBox(height: 24),
       const Text(
         'Preview build · No software changes are made. Missing metadata is not downloaded automatically.',

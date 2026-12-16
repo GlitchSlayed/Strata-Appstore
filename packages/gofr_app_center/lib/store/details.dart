@@ -4,6 +4,10 @@ import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/catalog_page.dart';
 import 'package:gofr_app_center/widgets/app_title.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:yaru/yaru.dart';
+import 'package:flutter/services.dart';
+import 'package:gofr_app_center/store/app_page.dart';
+import 'package:gofr_app_center/store/app_title_bar.dart';
 
 class AppDetails extends StatefulWidget {
   const AppDetails({
@@ -77,79 +81,134 @@ class _AppDetailsState extends State<AppDetails> {
   @override
   Widget build(BuildContext context) {
     final row = variants.isEmpty ? null : variants[selected];
-    return AlertDialog(
-      title: row == null
-          ? const Text('App details')
-          : Row(
-              children: [
-                AppIcon(row),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: AppTitle(
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(color: theme.hintColor);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).maybePop(),
+      },
+      child: YaruDetailPage(
+        appBar: YaruWindowTitleBar(
+          border: BorderSide.none,
+          leading: YaruBackButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+          title: const Text('App details'),
+        ),
+        body: error != null
+            ? Center(child: Text(error!))
+            : row == null
+            ? const Center(child: YaruCircularProgressIndicator())
+            : AppPage(
+                titleBar: AppTitleBar(
+                  title: AppTitle(
                     title: row['name'] as String,
-                    publisher: row['developer'] == ''
-                        ? null
-                        : row['developer'] as String,
                     large: true,
+                    publisher: row['developer'] == ''
+                        ? row['summary'] as String
+                        : row['developer'] as String,
                   ),
+                  iconWidget: SizedBox.square(
+                    dimension: 92,
+                    child: FittedBox(child: AppIcon(row)),
+                  ),
+                  actions: row['installed'] == null
+                      ? null
+                      : Padding(
+                          padding: const EdgeInsets.only(left: 12),
+                          child: Wrap(
+                            spacing: 8,
+                            children: [
+                              if (row['installed'] == false)
+                                FilledButton(
+                                  onPressed: () => _review('install'),
+                                  child: const Text('Review install'),
+                                ),
+                              if (row['installed'] == true &&
+                                  row['update'] != null)
+                                FilledButton(
+                                  onPressed: () => _review('update'),
+                                  child: const Text('Review update'),
+                                ),
+                              if (row['installed'] == true)
+                                OutlinedButton(
+                                  onPressed: () => _review('remove'),
+                                  child: const Text('Review removal'),
+                                ),
+                            ],
+                          ),
+                        ),
                 ),
-              ],
-            ),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: error != null
-              ? Text(error!)
-              : row == null
-              ? const LinearProgressIndicator()
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
+                actionBar: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      row['description'] != ''
-                          ? row['description'] as String
-                          : row['summary'] as String,
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
                       'Available sources',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    for (final (i, item) in variants.indexed)
-                      ListTile(
-                        selected: selected == i,
-                        leading: Icon(
-                          selected == i
-                              ? Icons.radio_button_checked
-                              : Icons.radio_button_off,
-                        ),
-                        title: Text(
-                          [
-                            widget.catalog.sourceName(
-                              item['provider'] as String,
-                            ),
-                            item['origin'],
-                            item['scope'],
-                          ].where((s) => s != '').join('  ·  '),
-                        ),
-                        subtitle: Text(
-                          [
-                            item['package'],
-                            if (item['installed'] == true) 'Installed',
-                            if (item['installed'] == null)
-                              'Installation unknown',
-                            item['version'],
-                          ].where((s) => s != '').join('  ·  '),
-                        ),
-                        onTap: () => setState(() {
-                          selected = i;
-                          preview = null;
-                        }),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
-                    const Divider(),
+                    ),
+                    const SizedBox(height: 12),
+                    YaruTileList(
+                      children: [
+                        for (final (i, item) in variants.indexed)
+                          YaruRadioListTile<int>(
+                            value: i,
+                            groupValue: selected,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 15,
+                            ),
+                            controlAffinity: ListTileControlAffinity.trailing,
+                            secondary: Icon(
+                              item['provider'] == 'flatpak'
+                                  ? YaruIcons.package_flatpak
+                                  : YaruIcons.package,
+                              size: 28,
+                            ),
+                            title: Text(
+                              [
+                                widget.catalog.sourceName(
+                                  item['provider'] as String,
+                                ),
+                                item['origin'],
+                                if (item['installed'] == true) 'Installed',
+                                if (item['installed'] == null)
+                                  'Installation unknown',
+                              ].where((s) => s != '').join('  ·  '),
+                            ),
+                            subtitle: Text(
+                              [
+                                item['package'],
+                                item['scope'],
+                                item['version'],
+                              ].where((s) => s != '').join('  ·  '),
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            onChanged: (value) {
+                              if (value != null)
+                                setState(() {
+                                  selected = value;
+                                  preview = null;
+                                });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      preview ?? 'Read-only preview. Package operations are not enabled.',
+                      style: muted,
+                    ),
+                  ],
+                ),
+                infoBar: Wrap(
+                  spacing: 36,
+                  runSpacing: 16,
+                  children: [
                     for (final pair in [
-                      ('Application', row['component']),
+                      ('Application ID', row['component']),
                       ('Backend', row['backend']),
                       ('License', row['license']),
                       ('Known update', row['update']),
@@ -161,49 +220,36 @@ class _AppDetailsState extends State<AppDetails> {
                         ),
                     ])
                       if (pair.$2 != null && pair.$2 != '')
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: SelectableText(
-                            pair.$1 + ': ' + pair.$2.toString(),
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(pair.$1, style: muted),
+                            const SizedBox(height: 6),
+                            SelectableText(pair.$2.toString()),
+                          ],
                         ),
-                    const SizedBox(height: 18),
-                    if (row['installed'] != null)
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          if (row['installed'] == false)
-                            OutlinedButton(
-                              onPressed: () => _review('install'),
-                              child: const Text('Review install'),
-                            ),
-                          if (row['installed'] == true && row['update'] != null)
-                            OutlinedButton(
-                              onPressed: () => _review('update'),
-                              child: const Text('Review update'),
-                            ),
-                          if (row['installed'] == true)
-                            OutlinedButton(
-                              onPressed: () => _review('remove'),
-                              child: const Text('Review removal'),
-                            ),
-                        ],
-                      ),
-                    const SizedBox(height: 10),
+                  ],
+                ),
+                body: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      preview ?? 'Read-only preview. Package operations are not enabled.',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      'About this app',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SelectableText(
+                      row['description'] != ''
+                          ? row['description'] as String
+                          : row['summary'] as String,
                     ),
                   ],
                 ),
-        ),
+              ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
     );
   }
 }

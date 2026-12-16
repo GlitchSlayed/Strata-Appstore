@@ -11,6 +11,7 @@ import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/store_app.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:yaru/yaru.dart';
 
 class Fixture extends Catalog {
   Fixture() {
@@ -58,9 +59,15 @@ class Fixture extends Catalog {
         if (term == 'delay') return delayed.future;
         return {
           'more': false,
+          if (data['feature'] == true)
+            'feature': <RecordMap>[
+              for (final item in [examples[0], examples[2], examples[3]])
+                {'id': item.$3, 'name': item.$1, 'icon': iconPath(item.$3)},
+            ],
           'rows': <RecordMap>[
             for (final (index, item) in examples.indexed)
-              if (item.$1.toLowerCase().contains(term.toLowerCase()) &&
+              if ((item.$1.toLowerCase().contains(term.toLowerCase()) ||
+                      term == 'graphics' && [0, 2, 3].contains(index)) &&
                   (data['view'] == 'all' ||
                       (data['view'] == 'installed' && index % 3 == 0) ||
                       (data['view'] == 'updates' && index == 3)) &&
@@ -164,21 +171,30 @@ Future<(GlobalKey, Fixture)> open(
     );
   }
   final key = GlobalKey();
+  final blue = Platform.environment['GOFR_TEST_THEME'] == 'adwaita-blue';
   await tester.pumpWidget(
     RepaintBoundary(
       key: key,
       child: Stack(
         textDirection: TextDirection.ltr,
         children: [
-          StoreApp(catalog: fixture, profile: Profile()),
-          const Positioned(
+          StoreApp(
+            catalog: fixture,
+            profile: Profile(),
+            themeData: YaruThemeData(
+              variant: blue ? YaruVariant.adwaitaBlue : null,
+            ),
+          ),
+          Positioned(
             left: 20,
             bottom: 22,
             child: IgnorePointer(
               child: Text(
-                'SAMPLE CATALOG',
+                blue
+                    ? 'SAMPLE CATALOG\nYARU · ADWAITA BLUE'
+                    : 'SAMPLE CATALOG\nYARU · DEFAULT DARK',
                 textDirection: TextDirection.ltr,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 11,
                   color: Color(0xffadbac7),
                   letterSpacing: 1.2,
@@ -266,19 +282,46 @@ void main() {
     final (key, fixture) = await open(tester);
     expect(find.text('GIMP'), findsOneWidget);
     expect(find.text('KiCad'), findsOneWidget);
-    expect(find.text('RPM'), findsWidgets);
-    await capture(tester, key, 'GOFR-App-Center');
+    expect(find.byType(YaruTabBar), findsOneWidget);
+    expect(find.byType(YaruSearchField), findsOneWidget);
+    final context = tester.element(
+      find.byKey(const ValueKey('catalog-search')),
+    );
+    final theme = Theme.of(context);
+    final yaru = YaruTheme.of(context);
+    expect(theme.brightness, Brightness.dark);
+    expect(theme.colorScheme.primary, yaru.darkTheme.colorScheme.primary);
+    expect(
+      theme.textTheme.bodyMedium?.fontFamily,
+      yaru.darkTheme.textTheme.bodyMedium?.fontFamily,
+    );
+    print(
+      'YARU readback variant=' +
+          (yaru.variant?.name ?? 'fallback') +
+          ' primary=' +
+          theme.colorScheme.primary.toARGB32().toRadixString(16) +
+          ' base=' +
+          theme.scaffoldBackgroundColor.toARGB32().toRadixString(16) +
+          ' font=' +
+          (theme.textTheme.bodyMedium?.fontFamily ?? 'none'),
+    );
+    await capture(tester, key, 'GOFR-Yaru-Explore');
     await tester.tap(find.text('GIMP'));
     await tester.pumpAndSettle();
     expect(find.text('Available sources'), findsOneWidget);
+    expect(find.byType(YaruRadioListTile<int>), findsNWidgets(2));
+    expect(find.byType(AlertDialog), findsNothing);
     await tester.tap(find.textContaining('flathub'));
     await tester.pumpAndSettle();
     expect(find.text('Review install'), findsOneWidget);
-    await capture(tester, key, 'GOFR-Source-Choice');
+    await capture(tester, key, 'GOFR-Yaru-Sources');
     await tester.tap(find.text('Review install'));
     await tester.pumpAndSettle();
     expect(find.textContaining('No changes were made.'), findsOneWidget);
     expect(fixture.operations, ['search', 'details', 'preview']);
+    await tester.tap(find.byType(YaruBackButton).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(YaruSearchField), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

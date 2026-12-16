@@ -1,3 +1,4 @@
+// Unmodified StoreAppThemeX from Ubuntu App Center.
 import 'package:material_ui/material_ui.dart';
 
 extension StoreAppThemeX on ThemeData {
@@ -25,22 +26,7 @@ extension StoreAppThemeX on ThemeData {
             (states) => withFallback(style.resolve(states)),
           );
 
-    final dark = brightness == Brightness.dark;
-    final accent = dark ? const Color(0xff76dfd3) : const Color(0xff00675f);
-    final tint = dark ? const Color(0xff155049) : const Color(0xffb0eee4);
-    final ink = dark ? const Color(0xffc0f8ef) : const Color(0xff003531);
-    final palette = highContrast
-        ? colorScheme
-        : colorScheme.copyWith(
-            primary: accent,
-            primaryContainer: tint,
-            onPrimaryContainer: ink,
-            secondaryContainer: tint,
-            onSecondaryContainer: ink,
-          );
     final base = copyWith(
-      primaryColor: palette.primary,
-      colorScheme: palette,
       textTheme: textTheme.apply(fontFamilyFallback: cjkFallback),
       primaryTextTheme: primaryTextTheme.apply(fontFamilyFallback: cjkFallback),
 
@@ -67,7 +53,6 @@ extension StoreAppThemeX on ThemeData {
       ),
 
       chipTheme: chipTheme.copyWith(
-        selectedColor: highContrast ? null : tint,
         labelStyle: withFallback(chipTheme.labelStyle),
         secondaryLabelStyle: withFallback(chipTheme.secondaryLabelStyle),
       ),

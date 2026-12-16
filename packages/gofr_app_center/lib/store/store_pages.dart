@@ -44,7 +44,7 @@ class NavigationTile extends StatelessWidget {
 }
 
 const sections = [
-  (label: 'Explore', icon: YaruIcons.app_grid, view: 'all'),
+  (label: 'Explore', icon: YaruIcons.compass, view: 'all'),
   (label: 'Installed', icon: YaruIcons.checkmark, view: 'installed'),
   (label: 'Updates', icon: YaruIcons.update, view: 'updates'),
   (label: 'Sources', icon: YaruIcons.package, view: 'sources'),
