@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: GPL-3.0-only
+import dataclasses
+import gzip
+import importlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace as NS
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "native"))
+import gofr_catalog as gc
+
+RPM = gc.Source(component="org.gnome.Calculator.desktop", name="Calculator",
+                provider="system", package="gnome-calculator", summary="Scientific arithmetic",
+                categories="Utility", installed=True, version="46", update="47", backend="dnf5",
+                package_id="gnome-calculator;46;x86_64;installed")
+FLAT = gc.Source(component="org.gnome.Calculator", name="Calculator",
+                 provider="flatpak", package="app/org.gnome.Calculator/x86_64/stable",
+                 scope="user", origin="flathub", installed=False)
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / "temp.sqlite"
+        self.service = gc.Bridge(self.path, lambda _: None)
+        self.db = self.service.catalog
+        self.addCleanup(self.db.close)
+        self.db.replace("system", [RPM])
+        self.db.replace("flatpak", [FLAT])
+
+    def test_shared_app_id_unifies_without_merging_origins(self):
+        variants = [FLAT, dataclasses.replace(FLAT, origin="fedora"),
+                    dataclasses.replace(FLAT, scope="system:default"),
+                    dataclasses.replace(FLAT, package=FLAT.package.replace("stable", "beta"))]
+        self.db.replace("flatpak", variants + [FLAT])
+        self.assertEqual(len(self.db.search()["rows"]), 1)
+        self.assertEqual(len(self.db.details(RPM.group)), 5)
+
+    def test_same_name_is_not_identity(self):
+        other = dataclasses.replace(FLAT, component="org.other.Calc")
+        self.db.replace("flatpak", [other])
+        self.assertEqual(len(self.db.search("calc")["rows"]), 2)
+        self.assertEqual(len(self.db.search("calc", "installed")["rows"]), 1)
+        self.assertFalse(self.db.search("calc", "installed", "flatpak")["rows"])
+        self.assertEqual(self.db.search(view="updates")["rows"][0]["id"], RPM.group)
+
+    def test_query_is_literal_and_fields_are_searchable(self):
+        for q in ("calC", "scien arit", "gnome-calcul", 'calc"*', "util"):
+            self.assertEqual(len(self.db.search(q)["rows"]), 1, q)
+        self.assertFalse(self.db.search("+++**'")["rows"])
+        self.assertFalse(self.db.search("' OR sqlite_master --")["rows"])
+        for kwargs in ({"view": "hidden"}, {"provider": "raw"}, {"limit": -1},
+                       {"limit": 1000}, {"offset": -1}, {"query": "x"*300}):
+            with self.assertRaises(ValueError):
+                self.db.search(**kwargs)
+
+    def test_paging_and_refresh_are_stable(self):
+        entries = [dataclasses.replace(RPM, component=f"io.gofr.Suite{i}", name=f"Suite {i:02d}")
+                   for i in reversed(range(17))]
+        self.db.replace("system", entries)
+        one = self.db.search("suite", limit=10)
+        two = self.db.search("suite", offset=10, limit=10)
+        self.assertTrue(one["more"])
+        self.assertFalse(two["more"])
+        self.assertEqual([row["name"] for row in one["rows"] + two["rows"]],
+                         [f"Suite {i:02d}" for i in range(17)])
+        self.db.replace("system", [RPM])
+        self.assertEqual(self.db.search("suite")["rows"], [])
+
+    def test_failed_and_invalid_refresh_preserve_cache(self):
+        with self.assertRaises(ValueError):
+            self.db.replace("system", [FLAT])
+        self.db.failed("system", "Offline")
+        self.assertTrue(self.db.search("calc")["rows"][0]["installed"])
+        self.assertEqual(self.db.status()[-1]["warning"], "Offline")
+
+    def test_preview_has_no_execute_capability(self):
+        request = dict(op="preview", app=RPM.group, variant=RPM.key, action="update")
+        plan = self.service.handle(request)
+        self.assertFalse(plan["executable"])
+        self.assertEqual(plan["target"], RPM.package_id)
+        for patch in ({"op":"commit"}, {"op":"install"}, {"variant":"unknown"},
+                      {"app":"wrong"}, {"action":"install"}):
+            with self.assertRaises(ValueError):
+                self.service.handle({**request, **patch})
+        self.assertEqual(self.service.handle({**request, "variant":FLAT.key, "action":"install"})["origin"],
+                         "flathub")
+        self.assertEqual(self.db.details(RPM.group)[0]["version"], "46")
+
+    def test_no_installation_state_means_no_plan(self):
+        self.db.replace("system", [dataclasses.replace(RPM, installed=None)])
+        with self.assertRaises(ValueError):
+            self.db.preview(RPM.group, RPM.key, "install")
+
+    def test_refresh_does_not_block_search_or_duplicate_calls(self):
+        gate, done = threading.Event(), threading.Event()
+        def provider(updates):
+            gate.wait(3)
+            return [RPM], "", "dnf5"
+        self.service.providers = {"system": provider}
+        self.service.send = lambda event: done.set()
+        self.assertTrue(self.service.refresh())
+        self.assertFalse(self.service.refresh())
+        self.assertTrue(self.db.search("calc")["rows"])
+        gate.set()
+        self.assertTrue(done.wait(5))
+
+    def test_stdio_entry_point_uses_only_cache_for_search(self):
+        env = {**os.environ, "XDG_CACHE_HOME":str(self.root)}
+        requests = [{"op":"search","text":"calc","id":9}, {"op":"delete","id":10},
+                    {"op":"status","id":11}]
+        proc = subprocess.run([sys.executable, "-I", str(ROOT/"native/gofr_catalog.py"), "--serve"],
+                              text=True, input="".join(json.dumps(r)+"\n" for r in requests),
+                              env=env, capture_output=True, timeout=10, check=True)
+        ready, result, denied, status = map(json.loads, proc.stdout.splitlines())
+        self.assertEqual(ready["event"], "ready")
+        self.assertEqual(result["data"]["rows"], [])
+        self.assertIn("read-only", denied["error"])
+        self.assertFalse(status["data"]["busy"])
+
+
+def fake_pk(*, locked=False, roles=32 | 512):
+    control = Mock()
+    control.props = NS(backend_name="dnf5", roles=roles, filters=4, locked=locked)
+    client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates"])
+    for method, version in ((client.get_packages, "46"), (client.get_updates, "47")):
+        package = Mock()
+        package.get_name.return_value = RPM.package
+        package.get_version.return_value = version
+        package.get_arch.return_value = "x86_64"
+        package.get_id.return_value = RPM.package_id
+        result = method.return_value
+        result.get_package_array.return_value = [package]
+        result.get_error_code.return_value = None
+        result.get_exit_code.return_value = 1
+    return NS(Control=NS(new=lambda:control), Client=NS(new=lambda:client),
+              RoleEnum=NS(GET_PACKAGES=5, GET_UPDATES=9), FilterEnum=NS(INSTALLED=2),
+              ExitEnum=NS(SUCCESS=1))
+
+
+class ProviderTests(unittest.TestCase):
+    def test_packagekit_roles_and_explicit_update_request(self):
+        pk = fake_pk()
+        def lookup(**kwargs):
+            return gc.packagekit_inventory(pk, **kwargs)
+        data = lambda: [RPM, dataclasses.replace(RPM, package="other")]
+        gc.system_sources(listing=data, inventory=lookup)
+        client = pk.Client.new()
+        client.get_updates.assert_not_called()
+        client.set_interactive.assert_called_once_with(False)
+        self.assertEqual(client.get_packages.call_args[0][0], 4)
+        rows, warning, backend = gc.system_sources(updates=True, listing=data, inventory=lookup)
+        self.assertEqual((rows[0].version, rows[0].update, warning, backend), ("46","47","","dnf5"))
+        self.assertFalse(rows[1].installed)
+
+    def test_capability_and_busy_do_not_fall_back_to_dnf(self):
+        for pk in (fake_pk(locked=True), fake_pk(roles=0)):
+            with self.assertRaises(RuntimeError):
+                gc.packagekit_inventory(pk)
+            pk.Client.new().get_packages.assert_not_called()
+        pk = fake_pk(roles=32)
+        self.assertIn("does not report", gc.packagekit_inventory(pk, updates=True)[-1])
+        pk.Client.new().get_updates.assert_not_called()
+
+    def test_packagekit_failures_are_not_not_installed(self):
+        pk = fake_pk()
+        pk.Client.new().get_packages.return_value.get_exit_code.return_value = 2
+        row = dataclasses.replace(RPM, installed=None)
+        items, warning, _ = gc.system_sources(
+            listing=lambda:[row], inventory=lambda **kwargs:gc.packagekit_inventory(pk, **kwargs))
+        self.assertIsNone(items[0].installed)
+        self.assertIn("unknown", warning)
+
+    def test_flatpak_scope_and_installed_only_origin_survive(self):
+        def install(user):
+            obj = Mock()
+            obj.get_is_user.return_value = user
+            obj.get_id.return_value = "default"
+            obj.list_remotes.return_value = []
+            ref = Mock()
+            for key, value in dict(origin="flathub", name=FLAT.component, commit="a"*64,
+                                   latest_commit="b"*64, installed_size=567,
+                                   appdata_name=FLAT.name, appdata_version="47", appdata_summary="",
+                                   appdata_license="GPL-3.0").items():
+                getattr(ref,"get_"+key).return_value = value
+            ref.format_ref.return_value = FLAT.package
+            obj.list_installed_refs_by_kind.return_value = [ref]
+            return obj
+        fp = NS(Installation=NS(new_user=lambda _:install(True)),
+                get_system_installations=lambda _:[install(False)],RefKind=NS(APP=0))
+        rows, warning, _ = gc.flatpak_sources(fp=fp, updates=True)
+        self.assertFalse(warning)
+        self.assertEqual({row.scope for row in rows}, {"user","system:default"})
+        self.assertEqual(rows[0].update, "b"*12)
+        self.assertEqual(rows[0].package, FLAT.package)
+
+    def test_real_appstream_flatpak_cache_parser(self):
+        try:
+            gc.load_gi("AppStream")
+        except (ImportError, ValueError):
+            self.skipTest("Requires AppStream 1.0 typelib")
+        example = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <components version="1.0" origin="fixture">
+        <component type="desktop-application">
+        <id>io.gofr.Sample</id><name>Desk Clock</name>
+        <summary>Show the local time</summary><description><p>Local only.</p></description>
+        <bundle type="flatpak">app/io.gofr.Sample/x86_64/stable</bundle>
+        </component></components>"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"appstream.xml.gz"
+            path.write_bytes(gzip.compress(example))
+            rows = list(gc.flatpak_catalog(path, "user", "test", "x86_64"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].name, "Desk Clock")
+            self.assertEqual(rows[0].description, "Local only.")
+            self.assertEqual(list(gc.flatpak_catalog(path, "user", "test", "aarch64")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
