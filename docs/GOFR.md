@@ -1,4 +1,4 @@
-# GOFR App Center · read-only preview
+# GOFR App Center · developer preview
 
 ### Source
 
@@ -28,12 +28,14 @@ First-launch alternatives: `--search inkscape`, `--installed`, or `--updates`. I
 
 Target session: Strata Wayland. The GTK runner is independent of GNOME Shell, but it and the Yaru plugins still need working desktop services. Yaru's theme detection reads the desktop when supported. Under `FLUTTER_TEST`, Linux variant detection is deliberately disabled by Yaru. Tests validate the native Flutter Yaru default and can select its Adwaita Blue variant explicitly. Neither verifies an actual compositor, portal or theme-change event.
 
+[Experimental package transactions](GOFR-transactions.md) are disabled by default and are not verified on a live Fedora session.
+
 ### What the current preview does
 
 - **One catalog for multiple formats.** It groups matching normalized AppStream component IDs (including the common .desktop suffix), never localized titles. An app's source choices keep their backend, remote, path scope, package identity and architecture/branch. Not every application uses the same ID across stores. False merges based on display names are worse than occasional duplicates.
 - **OS packages.** libappstream reads local desktop-app metadata. PackageKitGlib probes the active backend, lock, supported roles and installed filter. Only a supported noninteractive installed-package query is made at launch as needed. A manual refresh may request PackageKit's known updates, using the maximum cache age. The daemon controls actual metadata behavior. A disabled or locked backend is reported, not silently replaced with a dnf subprocess. Metadata alone does not establish that a package can be installed.
 - **Flatpak.** libflatpak enumerates existing user/system installations and app refs. Remote discovery uses cached AppStream XML, excludes disabled/non-enumerable remotes and never calls remote refresh. Selected source references include scope, remote, branch and architecture. A manual check shows only updates already fetched and known locally. This is not a full online inventory.
-- **Read-only review.** Install, update and removal controls show the selected target only. They neither solve dependencies nor execute transactions. There is no commit RPC, elevation, password field, package-manager subprocess or automatic remote enrollment. The Updates page is a snapshot, not an assurance the system is current. Use your existing software manager for actual changes.
+- **Read-only default.** Without the experimental launch flag, install, update and removal reviews only describe the selected target. There is no active commit RPC, elevation, password field, package-manager subprocess, or automatic remote enrollment. An experimental launch can request a native plan for one chosen source. See [experiment limitations](GOFR-transactions.md). The Updates page stays a snapshot, not an assurance the system is current.
 - **Responsiveness.** A private Python helper reads JSON lines; SQLite WAL readers can use the last complete index while providers collect metadata off the Flutter thread. Normalized app rows, variant bitmasks and a prefix FTS5 index support incremental 48-card pages. Search coalesces input for 65 ms and discards superseded replies; a superseded SQLite query may still finish. A healthy snapshot less than 120 seconds old is reused on launch. The toolbar refresh bypasses this shortcut. The helper stores its per-user cache under `$XDG_CACHE_HOME/gofr-app-center` or `~/.cache/gofr-app-center`. Database and desktop caches are written; the package database is not.
 - **Catalog limits.** Only desktop applications with usable metadata or an installed Flatpak ref appear. Search, icons, descriptions, origins and category availability depend on existing local caches. The Graphics & design banner is shown only for matches in the current provider filter, not a hardcoded endorsement. Failed complete provider refreshes keep the prior snapshot and expose a warning. A partial response can contain fewer entries.
 
