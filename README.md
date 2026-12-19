@@ -6,6 +6,8 @@ A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/
 
 - [Build, data flow and verification](docs/GOFR.md)
 - [Measure the right things](docs/GOFR-performance.md)
+- [Fedora 45 preview and RPM packaging](docs/FEDORA-PREVIEW.md)
+- [Linux CI](docs/CI.md)
 
 Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for GOFR. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the GOFR runtime. The upstream documentation below describes that different build.
 
