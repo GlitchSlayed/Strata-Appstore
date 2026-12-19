@@ -1,0 +1,19 @@
+# Strata App Store CI
+
+This repository preserves the upstream Ubuntu App Center history. To avoid
+running Canonical's publishing, translation, issue or telemetry jobs in this
+repository, the inherited GitHub workflows and related bot settings are
+archived under `docs/upstream-ci/`. They are not active GitHub configuration.
+
+`App Store CI` runs on pushes and pull requests to `main`, using a read-only
+repository token and no persisted checkout credentials. It verifies the
+pinned Flutter SDK archive and the dependency lockfile, checks formatting
+and desktop metadata, runs the Python backend tests and both Flutter themes,
+and builds the Linux x86-64 bundle. Provider tests use local fixtures or
+fakes; CI does not install or remove applications through App Store.
+
+Successful pushes to main retain a checksummed workflow artifact for seven
+days. This is an Actions artifact, **not** a GitHub Release, Fedora package,
+or proof of a live Fedora desktop or package transaction.
+
+See [build and verification](GOFR.md) and [experimental transactions](GOFR-transactions.md).
