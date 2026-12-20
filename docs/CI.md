@@ -9,8 +9,9 @@ archived under `docs/upstream-ci/`. They are not active GitHub configuration.
 repository token and no persisted checkout credentials. It verifies the
 pinned Flutter SDK archive and the dependency lockfile, checks formatting
 and desktop metadata, runs the Python backend tests and both Flutter themes,
-and builds the Linux x86-64 bundle. Provider tests use local fixtures or
-fakes; CI does not install or remove applications through App Store.
+and builds the Linux x86-64 bundle. A headless desktop check opens Discover,
+search, Installed, and Updates in read-only mode. Provider tests use local
+fixtures or fakes.
 
 Successful builds on main and pull requests from branches in this repository
 retain a checksummed workflow artifact for seven days. The artifact contains

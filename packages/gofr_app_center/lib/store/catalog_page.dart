@@ -28,10 +28,10 @@ class CatalogPage extends StatefulWidget {
   final String initialQuery;
 
   @override
-  State<CatalogPage> createState() => _CatalogPageState();
+  State<CatalogPage> createState() => CatalogPageState();
 }
 
-class _CatalogPageState extends State<CatalogPage> {
+class CatalogPageState extends State<CatalogPage> {
   final focus = FocusNode();
   final scroll = ScrollController();
   late final text = TextEditingController(text: widget.initialQuery);
@@ -220,6 +220,19 @@ class _CatalogPageState extends State<CatalogPage> {
     );
   }
 
+  void focusSearch() {
+    if (view == 'sources') return;
+    if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+    final inner = focus.descendants
+        .where((node) => node.canRequestFocus)
+        .firstOrNull;
+    (inner ?? focus).requestFocus();
+    text.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: text.text.length,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final sources = view == 'sources';
@@ -234,18 +247,6 @@ class _CatalogPageState extends State<CatalogPage> {
     );
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
-          if (sources) return;
-          if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
-          final inner = focus.descendants
-              .where((node) => node.canRequestFocus)
-              .firstOrNull;
-          (inner ?? focus).requestFocus();
-          text.selection = TextSelection(
-            baseOffset: 0,
-            extentOffset: text.text.length,
-          );
-        },
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (sources || text.text.isEmpty) return;
           text.clear();
@@ -315,8 +316,7 @@ class _CatalogPageState extends State<CatalogPage> {
                               if (catalog.error case final String error)
                                 SliverToBoxAdapter(
                                   child: _CatalogNotice(
-                                    message:
-                                        'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
+                                    message: 'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
                                     detail: error,
                                   ),
                                 )
@@ -687,9 +687,8 @@ class AppIcon extends StatelessWidget {
       ),
       child: Text(
         name.isNotEmpty ? name.characters.first.toUpperCase() : '?',
-        style: Theme.of(
-          context,
-        ).textTheme.headlineSmall?.copyWith(color: c.onPrimaryContainer),
+        style: Theme.of(context).textTheme.headlineSmall
+            ?.copyWith(color: c.onPrimaryContainer),
       ),
     );
     return path.isEmpty

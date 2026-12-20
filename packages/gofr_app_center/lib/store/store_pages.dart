@@ -11,33 +11,11 @@ class NavigationTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scope = YaruMasterTileScope.maybeOf(context);
-    final isSelected = scope?.selected ?? false;
-
-    final backgroundColor = isSelected
-        ? theme.colorScheme.secondaryContainer
-        : Colors.transparent;
-
-    return YaruMasterTile(
-      title: title,
-      decoration: BoxDecoration(
-        border: BoxBorder.all(color: Colors.transparent, width: 2),
-        borderRadius: const BorderRadius.all(
-          Radius.circular(kYaruButtonRadius),
-        ),
-        color: backgroundColor,
-      ),
-      focusDecoration: BoxDecoration(
-        border: BoxBorder.all(color: theme.primaryColor, width: 2),
-        borderRadius: const BorderRadius.all(
-          Radius.circular(kYaruButtonRadius),
-        ),
-        color: backgroundColor,
-      ),
-      leading: leading,
-      trailing: trailing,
-      selected: isSelected,
+    final colors = Theme.of(context).colorScheme;
+    return ListTileTheme.merge(
+      selectedTileColor: colors.primaryContainer,
+      selectedColor: colors.onPrimaryContainer,
+      child: YaruMasterTile(title: title, leading: leading, trailing: trailing),
     );
   }
 }

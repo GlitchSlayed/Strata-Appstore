@@ -151,8 +151,7 @@ class _AppDetailsState extends State<AppDetails> {
               ),
             );
         if (mounted && result == true) {
-          preview =
-              'Package change reported complete. Checking the installed app catalog.';
+          preview = 'Package change reported complete. Checking the installed app catalog.';
           await _fetch(keepSource: true);
         }
       } else {

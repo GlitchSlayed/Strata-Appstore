@@ -198,9 +198,7 @@ class Fixture extends Catalog {
               'arch': 'x86_64',
               'branch': system ? '' : 'stable',
               'origin': system ? 'fedora' : 'flathub',
-              'version': system
-                  ? '3.0-1'
-                  : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
+              'version': system ? '3.0-1' : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
               'previous_version': system ? '2.10-1' : '',
             },
             if (action == 'install')
@@ -212,8 +210,7 @@ class Fixture extends Catalog {
                 'arch': 'x86_64',
                 'branch': '47',
                 'origin': 'flathub',
-                'version':
-                    'cfefe40f00000000000000000000000000000000000000000000000000000000',
+                'version': 'cfefe40f00000000000000000000000000000000000000000000000000000000',
                 'previous_version': '',
               },
           ],
@@ -716,6 +713,17 @@ void main() {
 
       tester.view.physicalSize = const Size(800, 600);
       await tester.pumpAndSettle();
+      final scrollable = find
+          .descendant(
+            of: find.byKey(const ValueKey('app-grid')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('GIMP'),
+        120,
+        scrollable: scrollable,
+      );
       expect(
         tester.getTopLeft(cards.at(0)).dx,
         tester.getTopLeft(cards.at(1)).dx,
@@ -735,6 +743,15 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, 'Flatpak'));
     await tester.pumpAndSettle();
     final field = find.byKey(const ValueKey('catalog-search'));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    final editable = find.descendant(
+      of: field,
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
     await tester.enterText(field, 'gim');
     await tester.pumpAndSettle(const Duration(milliseconds: 80));
     expect(find.text('Graphics & design'), findsNothing);
