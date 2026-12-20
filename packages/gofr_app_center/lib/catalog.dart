@@ -51,25 +51,27 @@ class Catalog extends ChangeNotifier {
 
   // Avoid waking PackageKit or re-parsing both catalogs on a quick reopen.
   // The refresh control always bypasses this short positive-cache window.
-  bool fresh(int now) {
-    final ok = <String>{};
+  Set<String> staleProviders(int now) {
+    final stale = {'system', 'flatpak'};
     for (final source in sources) {
       final synced = source['synced'];
-      if (synced is int &&
-          synced <= now &&
-          now - synced < 120 &&
-          source['warning'] == '') {
-        ok.add(source['provider'] as String);
+      final ttl = source['warning'] == '' ? 120 : 20;
+      if (synced is int && synced <= now && now - synced < ttl) {
+        stale.remove(source['provider']);
       }
     }
-    return ok.containsAll({'system', 'flatpak'});
+    return stale;
   }
+
+  bool fresh(int now) => staleProviders(now).isEmpty;
 
   final _requests = <int, Completer<RecordMap>>{};
   Process? _worker;
   bool _closed = false;
   bool ready = false;
   bool busy = false;
+  bool checkingUpdates = false;
+  DateTime? _lastUpdateRequest;
   String? error;
   List<RecordMap> sources = [];
   int revision = 0;
@@ -135,10 +137,13 @@ class Catalog extends ChangeNotifier {
       transactionWarning = event['transaction_warning'] as String?;
       if (transactionWarning == '') transactionWarning = null;
       notifyListeners();
-      if (fresh(DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
+      final stale = staleProviders(
+        DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      if (stale.isEmpty) {
         profile?.mark('cache-fresh');
       } else {
-        unawaited(refresh());
+        unawaited(refresh(only: stale));
       }
     } else if (event['event'] == 'transaction') {
       transactionPhase = event['phase'] as String;
@@ -151,9 +156,12 @@ class Catalog extends ChangeNotifier {
         'count': event['count'],
         'read_ms': event['read_ms'],
         'total_ms': event['total_ms'],
+        'index_ms': event['index_ms'],
+        'reused_index': event['reused_index'],
         'failed': event['error'] != null,
       });
-      revision++;
+      // Do not invalidate visible result pages for a health-only refresh.
+      if (event['reused_index'] != true) revision++;
       unawaited(_loadStatus());
     } else {
       final request = _requests.remove(event['id']);
@@ -226,20 +234,36 @@ class Catalog extends ChangeNotifier {
       if (_closed) return;
       sources = (result['sources'] as List).cast<RecordMap>();
       busy = result['busy'] as bool;
+      if (!busy) checkingUpdates = false;
       notifyListeners();
     } catch (err) {
       _fail(err.toString());
     }
   }
 
-  Future<void> refresh({bool updates = false}) async {
+  Future<void> checkUpdatesIfDue() async {
+    final last = _lastUpdateRequest;
+    final now = DateTime.now();
+    if (last != null && now.difference(last) < const Duration(minutes: 2)) {
+      return;
+    }
+    await refresh(updates: true);
+  }
+
+  Future<void> refresh({bool updates = false, Set<String>? only}) async {
     if (!ready || busy || transactionBusy || _closed) return;
+    if (updates) _lastUpdateRequest = DateTime.now();
+    checkingUpdates = updates;
     busy = true;
     notifyListeners();
     try {
-      final response = await send('refresh', {'updates': updates});
+      final response = await send('refresh', {
+        'updates': updates,
+        if (only != null) 'only': only.toList(growable: false),
+      });
       if (!_closed && response['started'] == false) {
         busy = false;
+        checkingUpdates = false;
         notifyListeners();
       }
     } catch (err) {
@@ -251,6 +275,7 @@ class Catalog extends ChangeNotifier {
     if (_closed || error != null) return;
     ready = false;
     busy = false;
+    checkingUpdates = false;
     error = reason;
     for (final response in _requests.values) {
       response.completeError(

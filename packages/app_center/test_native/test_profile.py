@@ -32,7 +32,8 @@ class ProfileTests(unittest.TestCase):
         emit("results-built", 294, ticket=4)
         emit("details-request", 300)
         emit("details-built", 313)
-        emit("catalog-refresh", 360, provider="system", read_ms=100, total_ms=175, count=5)
+        emit("catalog-refresh", 360, provider="system", read_ms=100, total_ms=175, count=5,
+             index_ms=35, reused_index=True)
         result = analyze({"hz":60,"events":events,"cache":"warm"})
         self.assertEqual(result["startup_observed_ms"]["results-built"], 30)
         typed = result["input_to_results_build_including_debounce"]
@@ -41,6 +42,8 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(result["discarded_responses"], 1)
         self.assertEqual(result["details_request_to_build"]["median_ms"], 13)
         self.assertEqual(result["refreshes"][0]["read_ms"], 100)
+        self.assertEqual(result["refreshes"][0]["index_ms"], 35)
+        self.assertTrue(result["refreshes"][0]["reused_index"])
         self.assertIsNone(result["sampled_tree_memory_kib"]["peak_pss"])
 
     def test_batched_timings_exclude_non_scroll_frames(self):

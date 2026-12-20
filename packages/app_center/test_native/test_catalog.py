@@ -45,6 +45,27 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(self.db.search()["rows"]), 1)
         self.assertEqual(len(self.db.details(RPM.group)), 5)
 
+    def test_case_sensitive_ids_and_legacy_desktop_suffix(self):
+        same = dataclasses.replace(FLAT, component=RPM.component.removesuffix(".desktop"))
+        other = dataclasses.replace(FLAT, component=same.component.lower())
+        self.db.replace("flatpak", [same, other])
+        self.assertEqual(len(self.db.search()["rows"]), 2)
+        self.assertEqual(len(self.db.details(RPM.group)), 2)
+        self.assertEqual(len(self.db.details(other.group)), 1)
+
+    def test_identical_provider_refresh_only_updates_health(self):
+        other = dataclasses.replace(FLAT, component="org.other.Clock", name="Clock")
+        self.assertTrue(self.db.replace("flatpak", [FLAT, other]))
+        index = Mock(wraps=self.db._index)
+        self.db._index = index
+        self.assertFalse(self.db.replace("flatpak", [other, FLAT], "test warning", "Flatpak"))
+        index.assert_not_called()
+        self.assertIn("test warning", {s["warning"] for s in self.db.status()})
+        self.assertEqual(len(self.db.search()["rows"]), 2)
+        self.assertTrue(self.db.replace("flatpak", [FLAT, dataclasses.replace(other, name="Time")]))
+        index.assert_called_once()
+        self.assertEqual(self.db.search("Time")["rows"][0]["id"], other.group)
+
     def test_same_name_is_not_identity(self):
         other = dataclasses.replace(FLAT, component="org.other.Calc")
         self.db.replace("flatpak", [other])
@@ -62,6 +83,30 @@ class CatalogTests(unittest.TestCase):
                        {"limit": 1000}, {"offset": -1}, {"query": "x"*300}):
             with self.assertRaises(ValueError):
                 self.db.search(**kwargs)
+
+    def test_passive_and_failed_refresh_keep_only_unchanged_update_identities(self):
+        current = dataclasses.replace(FLAT, installed=True, version="1", commit="a"*64)
+        self.db.replace("flatpak", [dataclasses.replace(current, update="Available")],
+                        updates=gc.UpdateCheck("complete", 1, 1))
+        self.db.replace("flatpak", [current])
+        self.assertEqual(self.db.details(current.group)[1]["update"], "Available")
+        self.db.replace("flatpak", [current], updates=gc.UpdateCheck("unavailable", warning="offline"))
+        self.assertTrue(self.db.search(view="updates", provider="flatpak")["rows"])
+        self.assertEqual(self.db.status()[0]["update_state"], "unavailable")
+        self.db.replace("flatpak", [dataclasses.replace(current, version="2", commit="b"*64)])
+        self.assertFalse(self.db.search(view="updates", provider="flatpak")["rows"])
+
+    def test_successful_update_check_can_clear_only_its_scopes(self):
+        app = dataclasses.replace(FLAT, installed=True, version="1")
+        other_scope = dataclasses.replace(app, scope="system:default")
+        self.db.replace("flatpak", [dataclasses.replace(r, update="Available") for r in (app, other_scope)],
+                        updates=gc.UpdateCheck("complete", 2, 0))
+        self.db.replace(
+            "flatpak", [app, other_scope],
+            updates=gc.UpdateCheck("partial", 0, 0, "user source unavailable", frozenset({"system:default"}))
+        )
+        candidates = {r["scope"]: r["update"] for r in self.db.details(app.group) if r["provider"]=="flatpak"}
+        self.assertEqual(candidates, {"user": "Available", "system:default": None})
 
     def test_collection_only_uses_matching_apps_and_respects_source(self):
         modified = dataclasses.replace(FLAT, name="Graphics", component="org.example.Graphics")
@@ -122,6 +167,21 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(self.db.search("calc")["rows"])
         gate.set()
         self.assertTrue(done.wait(5))
+
+    def test_startup_refresh_can_leave_a_fresh_provider_alone(self):
+        notices = threading.Event()
+        system = Mock(return_value=([RPM], "", "dnf5"))
+        flatpak = Mock(return_value=([FLAT], "", "libflatpak"))
+        self.service.providers = {"system": system, "flatpak": flatpak}
+        self.service.send = lambda _: notices.set()
+        self.assertTrue(self.service.handle({"op": "refresh", "only": ["system"]})["started"])
+        self.assertTrue(notices.wait(5))
+        system.assert_called_once_with(updates=False)
+        flatpak.assert_not_called()
+        self.assertEqual(len(self.db.details(RPM.group)), 2)
+        for invalid in ([], "system", ["other"], [{}], ["system", "flatpak", "system"]):
+            with self.assertRaises(ValueError):
+                self.service.handle({"op": "refresh", "only": invalid})
 
     def test_stdio_entry_point_uses_only_cache_for_search(self):
         env = {**os.environ, "XDG_CACHE_HOME":str(self.root)}
@@ -222,20 +282,41 @@ class ProviderTests(unittest.TestCase):
             obj.list_remotes.return_value = []
             ref = Mock()
             for key, value in dict(origin="flathub", name=FLAT.component, commit="a"*64,
-                                   latest_commit="b"*64, installed_size=567,
+                                   latest_commit="a"*64, installed_size=567, kind=0,
                                    appdata_name=FLAT.name, appdata_version="47", appdata_summary="",
                                    appdata_license="GPL-3.0").items():
                 getattr(ref,"get_"+key).return_value = value
             ref.format_ref.return_value = FLAT.package
             obj.list_installed_refs_by_kind.return_value = [ref]
+            runtime = Mock()
+            runtime.get_kind.return_value = 1
+            runtime.get_origin.return_value = "flathub"
+            runtime.format_ref.return_value = "runtime/org.test.Platform/x86_64/47"
+            obj.list_installed_refs_for_update.return_value = [ref, runtime]
             return obj
-        fp = NS(Installation=NS(new_user=lambda _:install(True)),
-                get_system_installations=lambda _:[install(False)],RefKind=NS(APP=0))
-        rows, warning, _ = gc.flatpak_sources(fp=fp, updates=True, locations=lambda: (True, True))
+        user, system = install(True), install(False)
+        fp = NS(Installation=NS(new_user=lambda _: user),
+                get_system_installations=lambda _: [system], RefKind=NS(APP=0, RUNTIME=1))
+        query = Mock(side_effect=lambda inst: inst.list_installed_refs_for_update(None))
+        result = gc.flatpak_sources(fp=fp, updates=True, locations=lambda: (True, True), find_updates=query)
+        rows, warning, _ = result
         self.assertFalse(warning)
         self.assertEqual({row.scope for row in rows}, {"user","system:default"})
-        self.assertEqual(rows[0].update, "b"*12)
-        self.assertEqual(rows[0].package, FLAT.package)
+        self.assertEqual({row.update for row in rows}, {"Available"})
+        self.assertEqual({row.package for row in rows}, {FLAT.package})
+        self.assertEqual((result.updates.state, result.updates.apps, result.updates.other),
+                         ("complete", 2, 2))
+        self.assertEqual([call.args[0] for call in query.call_args_list], [user, system])
+        query.reset_mock()
+        passive = gc.flatpak_sources(fp=fp, locations=lambda: (True, True), find_updates=query)
+        self.assertIsNone(passive.updates)
+        query.assert_not_called()
+        query.side_effect = lambda inst: (inst.list_installed_refs_for_update(None)
+                                         if inst is system else (r for r in ()).throw(OSError("offline")))
+        partial = gc.flatpak_sources(fp=fp, updates=True, locations=lambda: (True, True), find_updates=query)
+        self.assertEqual((partial.updates.state, partial.updates.apps, partial.updates.other),
+                         ("partial", 1, 1))
+        self.assertEqual(partial.updates.checked_scopes, frozenset({"system:default"}))
 
     def test_absent_flatpak_is_not_initialized(self):
         api = Mock()
@@ -273,6 +354,8 @@ class ProviderTests(unittest.TestCase):
                   <component type="desktop-application">
                     <id>io.gofr.Sample</id><name>Clock</name><summary>Sample app</summary>
                     <pkgname>gofr-clock</pkgname>
+                    <pkgname>gofr-clock-optional</pkgname>
+                    <bundle type="flatpak">app/io.gofr.Sample/x86_64/stable</bundle>
                     <launchable type="desktop-id">io.gofr.Sample.desktop</launchable>
                   </component>
                 </components>""")
@@ -280,9 +363,11 @@ class ProviderTests(unittest.TestCase):
             pool.set_flags(AS.PoolFlags.NONE)
             pool.add_extra_data_location(tmp, AS.FormatStyle.CATALOG)
             rows = list(gc.native_appstream(pool))
-            self.assertEqual([(r.component, r.package, r.origin) for r in rows],
-                             [("io.gofr.Sample", "gofr-clock", "fedora")])
+            self.assertEqual({(r.component, r.package, r.origin) for r in rows},
+                             {("io.gofr.Sample", "gofr-clock", "fedora"),
+                              ("io.gofr.Sample", "gofr-clock-optional", "fedora")})
             self.assertIsNone(rows[0].installed)
+            self.assertIn("io.gofr.Sample", rows[0].metadata_id)
 
     def test_real_appstream_flatpak_cache_parser(self):
         try:
@@ -293,8 +378,16 @@ class ProviderTests(unittest.TestCase):
         <components version="1.0" origin="fixture">
         <component type="desktop-application">
         <id>io.gofr.Sample</id><name>Desk Clock</name>
-        <summary>Show the local time</summary><description><p>Local only.</p></description>
+        <summary>Show the local time</summary>
+        <description><p>Local only.</p><p>Useful features:</p><ul><li>Clock</li><li>Timer</li></ul></description>
+        <screenshots><screenshot type="default">
+          <caption>Local clock</caption>
+          <image type="source" width="800" height="600">https://media.example.test/clock.png</image>
+         </screenshot><screenshot>
+          <image type="source">file:///tmp/private.png</image>
+         </screenshot></screenshots>
         <bundle type="flatpak">app/io.gofr.Sample/x86_64/stable</bundle>
+        <bundle type="flatpak">app/io.gofr.Sample/x86_64/beta</bundle>
         </component></components>"""
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/"appstream.xml.gz"
@@ -303,9 +396,12 @@ class ProviderTests(unittest.TestCase):
             icon.parent.mkdir(parents=True)
             icon.write_bytes(b"cached icon")
             rows = list(gc.flatpak_catalog(path, "user", "test", "x86_64"))
-            self.assertEqual(len(rows), 1)
+            self.assertEqual({r.package.rsplit("/", 1)[-1] for r in rows}, {"stable", "beta"})
             self.assertEqual(rows[0].name, "Desk Clock")
-            self.assertEqual(rows[0].description, "Local only.")
+            self.assertIn("Local only.\n\nUseful features:", rows[0].description)
+            self.assertIn("• Clock", rows[0].description)
+            self.assertEqual(rows[0].screenshots, (
+                gc.Screenshot("Local clock", "https://media.example.test/clock.png"),))
             self.assertEqual(rows[0].icon, str(icon))
             self.assertEqual(list(gc.flatpak_catalog(path, "user", "test", "aarch64")), [])
 

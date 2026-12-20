@@ -44,6 +44,7 @@ class _CatalogPageState extends State<CatalogPage> {
   bool more = false;
   bool pending = false;
   bool first = true;
+  bool updateCheckQueued = false;
   String source = 'all';
   String? failure;
   String get view => sections[widget.section].view;
@@ -83,6 +84,16 @@ class _CatalogPageState extends State<CatalogPage> {
     if (catalog.ready && catalog.revision != revision && view != 'sources') {
       revision = catalog.revision;
       if (debounce?.isActive != true) unawaited(_load());
+    }
+    if (view == 'updates' &&
+        catalog.ready &&
+        !catalog.busy &&
+        !updateCheckQueued) {
+      updateCheckQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        updateCheckQueued = false;
+        if (mounted) unawaited(catalog.checkUpdatesIfDue());
+      });
     }
     setState(() {});
   }
@@ -159,6 +170,32 @@ class _CatalogPageState extends State<CatalogPage> {
         pending = false;
       });
     }
+  }
+
+  String _updateStatus() {
+    if (catalog.checkingUpdates)
+      return 'Checking PackageKit and Flatpak for updates…';
+    final labels = <String>[];
+    for (final provider in ['system', 'flatpak']) {
+      if (source != 'all' && source != provider) continue;
+      final status = catalog.sources
+          .where((row) => row['provider'] == provider)
+          .firstOrNull;
+      final name = provider == 'system' ? 'PackageKit' : 'Flatpak';
+      final state = status?['update_state'];
+      if (state == 'unavailable') {
+        labels.add('$name updates unavailable');
+      } else if (state == 'complete' || state == 'partial') {
+        final apps = status?['app_updates'] as int? ?? 0;
+        final other = status?['other_updates'] as int? ?? 0;
+        final kind = provider == 'flatpak' ? 'runtime' : 'other package';
+        final warning = state == 'partial' ? ' (some sources unavailable)' : '';
+        labels.add('$name: $apps app, $other $kind$warning');
+      } else {
+        labels.add('$name not checked yet');
+      }
+    }
+    return labels.join('  ·  ');
   }
 
   void _filter(String value) {
@@ -241,7 +278,8 @@ class _CatalogPageState extends State<CatalogPage> {
                   ? null
                   : () => catalog.refresh(updates: true),
               icon: const Icon(YaruIcons.refresh, size: 18),
-              tooltip: 'Reload local catalogs and check known updates',
+              tooltip:
+                  'Check PackageKit and configured Flatpak sources for updates',
             ),
           ],
         ),
@@ -298,9 +336,7 @@ class _CatalogPageState extends State<CatalogPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
                       child: Text(
-                        updateView
-                            ? 'Cached results only. Refresh to check PackageKit and downloaded Flatpak updates.'
-                            : 'Some sources are incomplete. See Sources for details.',
+                        updateView ? _updateStatus() : 'Some sources are incomplete. See Sources for details.',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
@@ -313,7 +349,7 @@ class _CatalogPageState extends State<CatalogPage> {
                                   : text.text.isNotEmpty
                                   ? 'No apps match this search.'
                                   : updateView
-                                  ? 'No known updates in this snapshot.'
+                                  ? 'No app updates reported by the available sources.'
                                   : 'No apps in this view. Check Sources for availability.',
                             ),
                           )
@@ -545,6 +581,9 @@ class _Sources extends StatelessWidget {
                           (source['synced'] as int) * 1000,
                         ).toLocal().toString(),
                   if (source['warning'] != '') source['warning'] as String,
+                  if (source['update_warning'] case final String warning
+                      when warning.isNotEmpty && warning != source['warning'])
+                    warning,
                 ].join('\n'),
               ),
             ),

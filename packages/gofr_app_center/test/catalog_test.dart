@@ -66,6 +66,16 @@ class Fixture extends Catalog {
     operations.add(op);
     sent.add({'op': op, ...data});
     switch (op) {
+      case 'refresh':
+        if (data['updates'] == true) {
+          sources[0]['update_state'] = 'unavailable';
+          sources[1].addAll({
+            'update_state': 'complete',
+            'app_updates': 1,
+            'other_updates': 1,
+          });
+        }
+        return {'started': false};
       case 'search':
         final term = data['text'] as String;
         terms.add(term);
@@ -118,6 +128,14 @@ class Fixture extends Catalog {
                 'backend': flat ? 'libflatpak' : 'dnf5',
                 'variant': flat ? 'flat' : 'system',
                 'update': null,
+                'metadata_id': 'system/package/fedora/gimp/stable',
+                if (flat)
+                  'screenshots': [
+                    {
+                      'caption': 'Original editor layout',
+                      'url': 'https://media.example.test/gimp.png',
+                    },
+                  ],
               },
           ],
         };
@@ -473,7 +491,7 @@ void main() {
     },
   );
 
-  test('reuse only complete recent snapshots, recognize enrolled backends', () {
+  test('reuse recent snapshots with a shorter warning backoff', () {
     final c = Fixture();
     addTearDown(c.dispose);
     expect(c.fresh(500), isFalse);
@@ -485,6 +503,10 @@ void main() {
     expect(c.fresh(399), isFalse);
     c.sources[1]['warning'] = 'no local data';
     expect(c.fresh(500), isFalse);
+    expect(c.staleProviders(500), {'flatpak'});
+    c.sources[1]['synced'] = 490;
+    expect(c.fresh(500), isTrue);
+    expect(c.fresh(510), isFalse);
     expect(c.sourceName('system'), 'RPM');
     c.sources.first['backend'] = 'aptcc';
     expect(c.sourceName('system'), 'DEB');
@@ -508,7 +530,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Updates is a local snapshot, never an update action', (
+  testWidgets('Updates checks both providers without applying anything', (
     tester,
   ) async {
     final (_, fixture) = await open(tester);
@@ -516,8 +538,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('OpenSCAD'), findsOneWidget);
     expect(find.text('GIMP'), findsNothing);
-    expect(find.textContaining('Cached results only.'), findsOneWidget);
-    expect(fixture.operations.every((op) => op == 'search'), isTrue);
+    expect(
+      find.textContaining('PackageKit updates unavailable'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Flatpak: 1 app, 1 runtime'), findsOneWidget);
+    expect(fixture.sent.where((r) => r['op'] == 'refresh').toList(), [
+      {'op': 'refresh', 'updates': true},
+    ]);
+    expect(
+      fixture.operations.every((op) => op == 'search' || op == 'refresh'),
+      isTrue,
+    );
   });
   testWidgets('real app cards, source selection and review only', (
     tester,
@@ -557,6 +589,13 @@ void main() {
     await tester.tap(find.textContaining('flathub'));
     await tester.pumpAndSettle();
     expect(find.text('Review install'), findsOneWidget);
+    expect(find.text('AppStream source ID'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Original editor layout\nhttps://media.example.test/gimp.png',
+      ),
+      findsOneWidget,
+    );
     await capture(tester, key, 'GOFR-Yaru-Sources');
     await tester.tap(find.text('Review install'));
     await tester.pumpAndSettle();

@@ -22,7 +22,7 @@ EVENTS = {"dart-entry", "shell-built", "catalog-ready", "cache-fresh", "input",
           "first-nonempty-results", "details-request", "details-built", "frame",
           "scroll-start", "scroll-end", "catalog-refresh"}
 FIELDS = {"us", "frame_id", "ticket", "count", "offset", "build_us", "raster_us",
-          "total_us", "vsync_us", "read_ms", "total_ms", "failed"}
+          "total_us", "vsync_us", "read_ms", "total_ms", "failed", "index_ms", "reused_index"}
 
 
 def decode(line, elapsed):
@@ -122,7 +122,7 @@ def analyze(trace):
             detail_start = None
         elif name == "catalog-refresh":
             refresh.append({k: e[k] for k in ("provider", "count", "read_ms", "total_ms",
-                                               "failed") if k in e})
+                                               "failed", "index_ms", "reused_index") if k in e})
         elif name == "frame" and e.get("frame_id", -1) >= 0:
             frames[e["frame_id"]] = e
         elif name == "scroll-start":

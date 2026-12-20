@@ -5,6 +5,7 @@ A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/
 [Package actions](docs/GOFR-transactions.md) require you to review and confirm the exact change. Use `--read-only` if you only want to browse. This preview gains support provider by provider; see the linked limits before applying. Desktop integration uses a GTK3/libhandy host with Yaru Flutter widgets, not libadwaita widgets.
 
 - [Build, data flow and verification](docs/GOFR.md)
+- [AppStream, PackageKit and Flatpak parity plan](docs/PARITY.md)
 - [Measure the right things](docs/GOFR-performance.md)
 - [Fedora 45 preview and RPM packaging](docs/FEDORA-PREVIEW.md)
 - [Linux CI](docs/CI.md)

@@ -290,6 +290,7 @@ class _AppDetailsState extends State<AppDetails> {
                   children: [
                     for (final pair in [
                       ('Application ID', row['component']),
+                      ('AppStream source ID', row['metadata_id']),
                       ('Backend', row['backend']),
                       ('License', row['license']),
                       ('Known update', row['update']),
@@ -327,6 +328,33 @@ class _AppDetailsState extends State<AppDetails> {
                           ? row['description'] as String
                           : row['summary'] as String,
                     ),
+                    if (row['screenshots'] case final List screenshots
+                        when screenshots.isNotEmpty) ...[
+                      const SizedBox(height: 24),
+                      Text(
+                        'Screenshot links',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Links from the selected source’s AppStream metadata. Images are not loaded automatically.',
+                        style: muted,
+                      ),
+                      const SizedBox(height: 8),
+                      for (final screenshot in screenshots.cast<RecordMap>())
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: SelectableText(
+                            [screenshot['caption'], screenshot['url']]
+                                .where(
+                                  (part) => part is String && part.isNotEmpty,
+                                )
+                                .join('\n'),
+                          ),
+                        ),
+                    ],
                   ],
                 ),
               ),

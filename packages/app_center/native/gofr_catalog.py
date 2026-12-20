@@ -13,6 +13,7 @@ import dataclasses
 import fcntl
 import hashlib
 import html
+from html.parser import HTMLParser
 import importlib.util
 import json
 import os
@@ -24,14 +25,85 @@ import sys
 import threading
 import time
 from typing import Iterable, Optional
+from urllib.parse import urlsplit
 
 
 def normalized(value: str) -> str:
-    return value.strip().casefold().removesuffix(".desktop")
+    # AppStream IDs are case-sensitive. Only normalize the legacy desktop suffix.
+    return value.strip().removesuffix(".desktop")
 
 
 def plain(value: Optional[str], cap=4096) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value or "")).split())[:cap]
+
+
+class DescriptionText(HTMLParser):
+    """Preserve AppStream paragraphs and lists without rendering its markup."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"p", "ul", "ol"}:
+            self.parts.append("\n\n")
+        elif tag == "li":
+            self.parts.append("\n• ")
+
+    def handle_endtag(self, tag):
+        if tag in {"p", "ul", "ol"}:
+            self.parts.append("\n\n")
+        elif tag == "li":
+            self.parts.append("\n")
+
+    def handle_data(self, text):
+        self.parts.append(re.sub(r"\s+", " ", text))
+
+
+def description_text(markup):
+    if not markup:
+        return ""
+    parser = DescriptionText()
+    parser.feed(markup[:32_768])
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()[:4096]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Screenshot:
+    caption: str
+    url: str
+
+
+def https_media(value):
+    if not value or len(value) > 2048 or any(ord(c) <= 32 for c in value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
+            return value
+    except ValueError:
+        pass
+    return ""
+
+
+def screenshot_links(component):
+    out, seen = [], set()
+    for screenshot in component.get_screenshots_all() or ():
+        images = [(image, https_media(image.get_url())) for image in screenshot.get_images() or ()]
+        valid = [(image, url) for image, url in images if url]
+        if not valid:
+            continue
+        # Prefer the source-resolution frame over thumbnails. No image is
+        # fetched by the helper; catalog media cannot initiate network access.
+        _, url = max(valid, key=lambda pair: pair[0].get_width() * pair[0].get_height())
+        if url not in seen:
+            out.append(Screenshot(plain(screenshot.get_caption(), 240), url))
+            seen.add(url)
+        if len(out) == 10:
+            break
+    return tuple(out)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -55,6 +127,8 @@ class Source:
     size: Optional[int] = None
     package_id: str = ""
     commit: str = ""
+    metadata_id: str = ""
+    screenshots: tuple[Screenshot, ...] = ()
 
     @property
     def key(self):
@@ -67,6 +141,32 @@ class Source:
     def group(self):
         # Never join by a translated name or repository-local package alias.
         return normalized(self.component) or self.key
+
+
+SOURCE_FIELDS = tuple(f.name for f in dataclasses.fields(Source) if f.name != "screenshots")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class UpdateCheck:
+    state: str
+    apps: int | None = None
+    other: int | None = None
+    warning: str = ""
+    checked_scopes: frozenset[str] = frozenset()
+
+    def verified(self, scope):
+        return self.state == "complete" or scope in self.checked_scopes
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ProviderRead:
+    rows: list[Source]
+    warning: str
+    backend: str
+    updates: UpdateCheck | None = None
+
+    def __iter__(self):
+        return iter((self.rows, self.warning, self.backend))
 
 
 SCHEMA = """
@@ -88,6 +188,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
 CREATE TABLE IF NOT EXISTS status(
     provider TEXT PRIMARY KEY, synced INTEGER, warning TEXT, backend TEXT
 );
+CREATE TABLE IF NOT EXISTS revisions(provider TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS update_state(
+    provider TEXT PRIMARY KEY, checked INTEGER, state TEXT,
+    app_count INTEGER, other_count INTEGER, warning TEXT
+);
 """
 
 
@@ -102,25 +207,55 @@ class Catalog:
     def close(self):
         self.db.close()
 
-    def replace(self, provider, entries: Iterable[Source], warning="", backend=""):
+    def replace(self, provider, entries: Iterable[Source], warning="", backend="", updates=None):
         # One transaction per complete source. Queries use the old WAL
         # snapshot until both content and search data are ready to swap.
-        rows = {entry.key: entry for entry in entries}
+        previous_updates = {
+            row["variant"]: json.loads(row["details"])
+            for row in self.db.execute(
+                "SELECT variant,details FROM sources WHERE provider=? AND upgradable=1", (provider,)
+            )
+        }
+        rows = {}
+        for entry in entries:
+            old = previous_updates.get(entry.key)
+            if (old and entry.installed and not entry.update
+                    and (updates is None or not updates.verified(entry.scope))
+                    and all(getattr(entry, k) == old.get(k) for k in ("version", "commit", "package_id"))):
+                entry = dataclasses.replace(entry, update=old["update"])
+            rows[entry.key] = entry
         if any(row.provider != provider for row in rows.values()):
             raise ValueError("Provider ownership mismatch")
+        # Canonical per-source fingerprints let a periodic read update health
+        # and freshness without rewriting the source rows or rebuilding FTS.
+        values = []
+        fingerprint = hashlib.sha256(b"strata-source-v1\n")
+        for key, row in sorted(rows.items()):
+            detail = {field: getattr(row, field) for field in SOURCE_FIELDS}
+            if row.screenshots:
+                detail["screenshots"] = [dataclasses.asdict(image) for image in row.screenshots]
+            text = json.dumps(detail, ensure_ascii=False, separators=(",", ":"))
+            for part in (key, row.group, text):
+                fingerprint.update(part.encode())
+                fingerprint.update(b"\0")
+            values.append((key, row.group, row.name, row.summary, row.icon, provider,
+                           row.installed, bool(row.update), text))
+        signature = fingerprint.hexdigest()
         with self.db:
-            self.db.execute("DELETE FROM sources WHERE provider = ?", (provider,))
-            keys = [f.name for f in dataclasses.fields(Source)]
-            values = (
-                (key, row.group, row.name, row.summary, row.icon, provider,
-                 row.installed, bool(row.update),
-                 json.dumps({name: getattr(row, name) for name in keys},
-                            ensure_ascii=False, separators=(",", ":")))
-                for key, row in rows.items())
-            self.db.executemany("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)", values)
-            self._index()
+            # The first write acquires the writer lock before the fingerprint
+            # check; two independently completing readers cannot race it.
             self.db.execute("INSERT OR REPLACE INTO status VALUES (?,?,?,?)",
                             (provider, int(time.time()), warning, backend))
+            self._record_updates(provider, updates)
+            previous = self.db.execute("SELECT fingerprint FROM revisions WHERE provider=?",
+                                       (provider,)).fetchone()
+            if previous and previous[0] == signature:
+                return False
+            self.db.execute("DELETE FROM sources WHERE provider=?", (provider,))
+            self.db.executemany("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)", values)
+            self._index()
+            self.db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?)", (provider, signature))
+        return True
 
     def _index(self):
         # Precompute one browse row per app during refresh. Ordered rowids
@@ -154,15 +289,28 @@ class Catalog:
             FROM cards c JOIN sources s ON s.app=c.app GROUP BY c.rowid ORDER BY c.rowid
         """)
 
-    def failed(self, provider, reason):
+    def _record_updates(self, provider, check):
+        if check is not None:
+            self.db.execute("INSERT OR REPLACE INTO update_state VALUES (?,?,?,?,?,?)",
+                            (provider, int(time.time()), check.state, check.apps, check.other,
+                             check.warning[:600]))
+
+    def failed(self, provider, reason, updates=None):
         # An absent daemon/failed refresh must not destroy a usable snapshot.
         with self.db:
+            self._record_updates(provider, updates)
             self.db.execute(
                 "INSERT INTO status VALUES (?,NULL,?,'') ON CONFLICT(provider) "
                 "DO UPDATE SET warning=excluded.warning", (provider, reason))
 
     def status(self):
-        return [dict(row) for row in self.db.execute("SELECT * FROM status ORDER BY provider")]
+        return [dict(row) for row in self.db.execute("""
+            SELECT s.*, u.checked AS update_checked, u.state AS update_state,
+                   u.app_count AS app_updates, u.other_count AS other_updates,
+                   u.warning AS update_warning
+              FROM status s LEFT JOIN update_state u ON s.provider=u.provider
+              ORDER BY s.provider
+        """)]
 
     def search(self, query="", view="all", provider="all", offset=0, limit=40):
         if view not in {"all", "installed", "updates"} or provider not in {"all", "system", "flatpak"}:
@@ -210,8 +358,8 @@ class Catalog:
         return [dict(json.loads(r["details"]), variant=r["variant"]) for r in rows]
 
     def preview(self, app, variant, action):
-        # No commit operation exists in this protocol. Do not infer a package
-        # manager command from text, IDs, desktop files or URI handlers.
+        # This separate browse-only operation describes a target, never
+        # granting a transaction ticket or inferring a shell command.
         item = next((r for r in self.details(app) if r["variant"] == variant), None)
         if not item or item["installed"] is None:
             raise ValueError("Verify current source and installation state first")
@@ -263,7 +411,8 @@ def app_fields(component):
     filename = icon.get_filename() if icon else ""
     # Only local catalog PNGs are eligible, never network URLs.
     return dict(component=component.get_id() or "", name=plain(component.get_name(), 180),
-                summary=plain(component.get_summary(), 360), description=plain(component.get_description()),
+                metadata_id=component.get_data_id() or "", screenshots=screenshot_links(component),
+                summary=plain(component.get_summary(), 360), description=description_text(component.get_description()),
                 developer=plain(developer.get_name(), 180) if developer else "",
                 license=plain(component.get_project_license(), 256),
                 categories=" ".join(component.get_categories() or [])[:512],
@@ -279,10 +428,16 @@ def native_appstream(pool=None):
         raise RuntimeError("Cannot open local AppStream data")
     components = pool.get_components_by_kind(AS.ComponentKind.DESKTOP_APP)
     for component in components.as_array():
-        package = component.get_pkgname()
-        if component.get_id() and package and not component.get_bundle(AS.BundleKind.FLATPAK):
-            yield Source(**app_fields(component), provider="system", package=package,
-                         origin=component.get_origin() or "")
+        if not component.get_id():
+            continue
+        # A component can legitimately describe both a package and a bundle.
+        # Keep each package candidate; a Flatpak bundle is indexed separately.
+        packages = tuple(dict.fromkeys(p for p in component.get_pkgnames() or () if p))
+        if packages:
+            fields = app_fields(component)
+            for package in packages:
+                yield Source(**fields, provider="system", package=package,
+                             origin=component.get_origin() or "")
 
 
 def packagekit_inventory(pk=None, *, updates=False):
@@ -344,11 +499,13 @@ def packagekit_inventory(pk=None, *, updates=False):
 def system_sources(*, updates=False, listing=native_appstream, inventory=packagekit_inventory):
     entries = list(listing())
     if not entries:
-        return [], "No packaged desktop apps in the local AppStream catalog.", ""
+        warning = "No packaged desktop apps in the local AppStream catalog."
+        return ProviderRead([], warning, "", UpdateCheck("unavailable", warning=warning) if updates else None)
     try:
         backend, installed, available, warning = inventory(updates=updates)
     except Exception as exc:
-        return entries, "Installation state unknown: " + str(exc), ""
+        warning = "Installation state unknown: " + str(exc)
+        return ProviderRead(entries, warning, "", UpdateCheck("unavailable", warning=warning) if updates else None)
     result = []
     for item in entries:
         packages = installed.get(item.package, [])
@@ -362,7 +519,15 @@ def system_sources(*, updates=False, listing=native_appstream, inventory=package
                 item, installed=True, version=p.get_version() or "", backend=backend,
                 scope="system:" + (p.get_arch() or "unknown"), package_id=p.get_id(),
                 update=available.get((p.get_name(), p.get_arch()))))
-    return result, warning, backend
+    check = None
+    if updates:
+        if warning:
+            check = UpdateCheck("unavailable", warning=warning)
+        else:
+            keys = {(item.package, item.scope.removeprefix("system:"))
+                    for item in result if item.update}
+            check = UpdateCheck("complete", len(keys), len(set(available) - keys))
+    return ProviderRead(result, warning, backend, check)
 
 
 def flatpak_catalog(path, scope, origin, arch):
@@ -375,22 +540,28 @@ def flatpak_catalog(path, scope, origin, arch):
     for comp in metadata.get_components().as_array():
         if comp.get_kind() != AS.ComponentKind.DESKTOP_APP or not comp.get_id():
             continue
-        bundle = comp.get_bundle(AS.BundleKind.FLATPAK)
-        if not bundle:
-            continue
-        ref = bundle.get_id() or ""
-        parts = ref.split("/")
-        if len(parts) != 4 or parts[0] != "app" or parts[2] != arch or not all(parts):
-            continue
-        fields = app_fields(comp)
-        if not fields["icon"] and re.fullmatch(r"[a-zA-Z0-9_.-]+", parts[1]):
-            root = path.parent.resolve() / "icons"
-            for size in ("64x64", "128x128"):
-                fields["icon"] = local_icon(root / size / (parts[1] + ".png"), [root])
-                if fields["icon"]:
-                    break
-        yield Source(**fields, package=ref, scope=scope, origin=origin,
-                     provider="flatpak", installed=False, backend="libflatpak")
+        fields = None
+        seen = set()
+        for bundle in comp.get_bundles() or ():
+            if bundle.get_kind() != AS.BundleKind.FLATPAK:
+                continue
+            ref = bundle.get_id() or ""
+            parts = ref.split("/")
+            if (ref in seen or len(parts) != 4 or parts[0] != "app" or parts[2] != arch
+                    or any(not re.fullmatch(r"[a-zA-Z0-9_.-]+", part) for part in parts[1:])):
+                continue
+            seen.add(ref)
+            if fields is None:
+                fields = app_fields(comp)
+            variant = dict(fields)
+            if not variant["icon"]:
+                root = path.parent.resolve() / "icons"
+                for size in ("64x64", "128x128"):
+                    variant["icon"] = local_icon(root / size / (parts[1] + ".png"), [root])
+                    if variant["icon"]:
+                        break
+            yield Source(**variant, package=ref, scope=scope, origin=origin,
+                         provider="flatpak", installed=False, backend="libflatpak")
 
 
 def flatpak_locations():
@@ -404,10 +575,25 @@ def flatpak_locations():
     return exists(user), exists(system) or any((specific / "installations.d").glob("*.conf"))
 
 
-def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, locations=flatpak_locations):
+def scan_flatpak_updates(installation):
+    """Use libflatpak's noninteractive discovery, without fetching/installing apps."""
+    from gi.repository import Gio
+    cancel = Gio.Cancellable.new()
+    guard = threading.Timer(25, cancel.cancel)
+    guard.daemon = True
+    guard.start()
+    try:
+        return installation.list_installed_refs_for_update(cancel)
+    finally:
+        guard.cancel()
+
+
+def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, locations=flatpak_locations,
+                    find_updates=scan_flatpak_updates):
     fp = fp or load_gi("Flatpak")
     problems, result = [], {}
     installations = []
+    app_updates, runtimes, checked_scopes, update_failures = {}, set(), set(), []
     user, system = locations()
     for active, acquire in ((user, lambda: [fp.Installation.new_user(None)]),
                             (system, lambda: fp.get_system_installations(None))):
@@ -420,7 +606,10 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
     if not installations:
         if problems:
             raise RuntimeError("; ".join(problems))
-        return [], "No existing Flatpak installation found.", "libflatpak"
+        return ProviderRead([], "No existing Flatpak installation found.", "libflatpak",
+                            UpdateCheck("complete", 0, 0) if updates else None)
+    if updates and problems:
+        update_failures.append("Some Flatpak installations could not be opened.")
     for inst in installations:
         scope = "user" if inst.get_is_user() else "system:" + (inst.get_id() or "default")
         inst.set_no_interaction(True)
@@ -429,6 +618,25 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
         except Exception as exc:
             problems.append(f"{scope}: {exc}")
             installed = None
+        if updates:
+            if installed is None:
+                update_failures.append(f"{scope}: Flatpak installation state is unavailable.")
+            else:
+                try:
+                    scoped_apps, scoped_runtimes = {}, set()
+                    for ref in find_updates(inst):
+                        key = scope, ref.get_origin() or "", ref.format_ref()
+                        if ref.get_kind() == fp.RefKind.APP:
+                            latest, current = ref.get_latest_commit(), ref.get_commit()
+                            scoped_apps[key] = (latest[:12] if latest and latest != current
+                                                else "Available")
+                        elif ref.get_kind() == fp.RefKind.RUNTIME:
+                            scoped_runtimes.add(key)
+                    app_updates.update(scoped_apps)
+                    runtimes.update(scoped_runtimes)
+                    checked_scopes.add(scope)
+                except Exception:
+                    update_failures.append(f"{scope}: Flatpak update discovery did not complete.")
         try:
             remotes = inst.list_remotes(None)
         except Exception as exc:
@@ -460,15 +668,21 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                 scope=scope, provider="flatpak", backend="libflatpak",
                 name=ref.get_appdata_name() or ref.get_name(),
                 summary=ref.get_appdata_summary() or "", license=ref.get_appdata_license() or "")
-            # This is a locally known, already fetched update only. Do not
-            # contact remotes to pretend we know the full online update count.
-            latest = ref.get_latest_commit() if updates else None
             result[identity] = dataclasses.replace(
                 match, installed=True, version=ref.get_appdata_version() or (ref.get_commit() or "")[:12],
-                update=latest[:12] if latest and latest != ref.get_commit() else None,
-                commit=ref.get_commit() or "",
+                update=app_updates.get(identity), commit=ref.get_commit() or "",
                 size=ref.get_installed_size())
-    return list(result.values()), "; ".join(problems), "libflatpak"
+    check = None
+    if updates:
+        matched = sum(r.update is not None for r in result.values() if r.installed)
+        if update_failures:
+            check = UpdateCheck("partial" if checked_scopes else "unavailable",
+                                matched if checked_scopes else None,
+                                len(runtimes) if checked_scopes else None,
+                                "; ".join(update_failures), frozenset(checked_scopes))
+        else:
+            check = UpdateCheck("complete", matched, len(runtimes))
+    return ProviderRead(list(result.values()), "; ".join(problems), "libflatpak", check)
 
 
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
@@ -523,7 +737,15 @@ class Bridge:
         with self.lock:
             if self.refreshing or self.operation is not None:
                 return False
-            providers = {p: f for p, f in self.providers.items() if only is None or p == only}
+            if isinstance(only, str):
+                selected = {only}
+            elif isinstance(only, (set, frozenset)):
+                selected = only
+            elif only is None:
+                selected = self.providers
+            else:
+                raise ValueError("Invalid provider selection")
+            providers = {p: f for p, f in self.providers.items() if p in selected}
             if not providers:
                 return False
             try:
@@ -645,13 +867,18 @@ class Bridge:
         try:
             with contextlib.closing(Catalog(self.path)) as db:
                 try:
-                    rows, warning, backend = collect(updates=updates)
+                    read = collect(updates=updates)
+                    rows, warning, backend = read
                     collected = time.perf_counter()
-                    db.replace(provider, rows, warning[:600], backend)
-                    result = {"count": len(rows), "read_ms": round((collected-started)*1000, 3)}
+                    changed = db.replace(provider, rows, warning[:600], backend,
+                                         updates=getattr(read, "updates", None))
+                    result = {"count": len(rows), "read_ms": round((collected-started)*1000, 3),
+                              "index_ms": round((time.perf_counter()-collected)*1000, 3),
+                              "reused_index": not changed}
                 except Exception as exc:
-                    db.failed(provider, str(exc)[:600])
-                    result = {"error": str(exc)[:600]}
+                    warning = str(exc)[:600]
+                    db.failed(provider, warning, UpdateCheck("unavailable", warning=warning) if updates else None)
+                    result = {"error": warning}
         except Exception as exc:
             result = {"error": str(exc)[:600]}
         with self.lock:
@@ -684,7 +911,13 @@ class Bridge:
         if op == "preview":
             return self.catalog.preview(message["app"], message["variant"], message["action"])
         if op == "refresh":
-            return {"started": self.refresh(updates=message.get("updates") is True)}
+            only = message.get("only")
+            if only is not None:
+                if (not isinstance(only, list) or not 1 <= len(only) <= 2
+                        or any(v not in ("system", "flatpak") for v in only)):
+                    raise ValueError("Invalid refresh sources")
+                only = frozenset(only)
+            return {"started": self.refresh(updates=message.get("updates") is True, only=only)}
         raise ValueError("Unsupported operation: package changes require a reviewed plan")
 
 
