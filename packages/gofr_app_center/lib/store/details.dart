@@ -276,11 +276,13 @@ class _AppDetailsState extends State<AppDetails> {
                     Text(
                       preview ??
                           (stale
-                              ? 'PackageKit could not recheck this RPM. Showing the last verified version. Package changes are unavailable until a successful refresh.'
+                              ? '${widget.catalog.rpmBackendName} could not recheck this RPM. Showing the last verified version. Package changes are unavailable until a successful refresh.'
                               : preparing
                               ? 'Checking the selected source…'
                               : native && row['provider'] == 'system'
-                              ? 'Supported Fedora installs can be applied after review. RPM updates and removals are review-only.'
+                              ? widget.catalog.rpmBackend == 'dnf5daemon'
+                                    ? 'Review the exact RPM and its dependency changes before authorizing DNF5.'
+                                    : 'This PackageKit backend may only support package review.'
                               : native
                               ? 'Review the selected Flatpak and its dependencies before applying changes.'
                               : widget.catalog.readOnly

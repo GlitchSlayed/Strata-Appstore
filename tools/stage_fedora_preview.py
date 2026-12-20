@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV2_SHA256 = "570abe6574c966dec427f52c8dbb4dacf3f308d4692ae65f74338f0251c087e4"
-PREVIEW_ARCHIVE = "Strata-Appstore-dev3-Linux-x86_64.tar.xz"
+PREVIEW_ARCHIVE = "Strata-Appstore-dev5-Linux-x86_64.tar.xz"
 
 
 def main():
@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
 
     for name in ("gofr-app-center", "lib/libapp.so", "data/gofr_catalog.py",
-                 "data/gofr_transactions.py"):
+                 "data/gofr_transactions.py", "data/gofr_dnf5.py"):
         if not (args.bundle / name).is_file():
             parser.error(f"Not a complete Strata Appstore build: {name} missing")
     for path in args.bundle.rglob("*"):

@@ -41,11 +41,12 @@ GIO = NS(Cancellable=NS(new=cancellable))
 
 
 class StartupTests(unittest.TestCase):
-    def run_helper(self, flags=(), *, uid=1000):
+    def run_helper(self, flags=(), *, uid=1000, backend="packagekit"):
         # Test the real launcher defaults against fake adapters. No GI package
         # library or native daemon is loaded, even on machines that have them.
         adapters = Mock()
         api = NS(PackageKit=Mock(return_value=adapters.system),
+                 Dnf5=Mock(return_value=adapters.system),
                  Flatpak=Mock(return_value=adapters.flatpak),
                  Reviews=tx.Reviews, Rejected=tx.Rejected)
         source = io.BytesIO()
@@ -56,10 +57,12 @@ class StartupTests(unittest.TestCase):
             patch.object(sys, "stdin", NS(buffer=source)),
             patch.object(cat.os, "geteuid", return_value=uid),
             patch.object(cat.os, "umask"),
+            patch.object(cat, "rpm_backend", return_value=backend),
+            patch.object(cat, "native_dnf5", return_value=NS(BACKEND="dnf5daemon")),
             patch.object(cat, "cache_path", return_value=Path(directory) / "db"),
             patch.object(cat, "transaction_module", return_value=api) as load,
             patch.object(cat, "load_gi", side_effect=lambda name: NS(name=name)) as gi,
-            patch.dict(sys.modules, {"gi.repository": NS(Gio=GIO)}),
+            patch.dict(sys.modules, {"gi.repository": NS(Gio=GIO, GLib=NS())}),
             redirect_stdout(output),
         ):
             self.assertEqual(cat.main(), 0)
@@ -73,7 +76,14 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(adapters.mock_calls, [])
         load.assert_called_once()
         self.assertEqual([call.args[0] for call in gi.call_args_list],
-                         ["PackageKitGlib", "Flatpak"])
+                         ["Flatpak", "PackageKitGlib"])
+
+    def test_fedora_registers_only_dnf5_daemon_and_flatpak(self):
+        events, adapters, _, gi = self.run_helper(backend="dnf5daemon")
+        self.assertEqual(events[0]["rpm_backend"], "dnf5daemon")
+        self.assertEqual(events[0]["transaction_providers"], ["flatpak", "system"])
+        self.assertEqual(adapters.mock_calls, [])
+        self.assertEqual([call.args[0] for call in gi.call_args_list], ["Flatpak"])
 
     def test_explicit_read_only_and_root_do_not_load_transaction_module(self):
         for flags, uid in ((("--read-only",), 1000),

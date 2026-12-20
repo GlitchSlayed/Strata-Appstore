@@ -174,19 +174,19 @@ class _CatalogPageState extends State<CatalogPage> {
 
   String _updateStatus() {
     if (catalog.checkingUpdates)
-      return 'Checking PackageKit and Flatpak for updates…';
+      return 'Checking ${catalog.rpmBackendName} and Flatpak for updates…';
     final labels = <String>[];
     for (final provider in ['system', 'flatpak']) {
       if (source != 'all' && source != provider) continue;
       final status = catalog.sources
           .where((row) => row['provider'] == provider)
           .firstOrNull;
-      final name = provider == 'system' ? 'PackageKit' : 'Flatpak';
+      final name = provider == 'system' ? catalog.rpmBackendName : 'Flatpak';
       final state = status?['update_state'];
       if (state == 'unavailable') {
         labels.add(
           provider == 'system'
-              ? 'PackageKit updates unavailable; cached RPM results may be shown'
+              ? '$name updates unavailable; cached RPM results may be shown'
               : 'Flatpak updates unavailable',
         );
       } else if (state == 'complete' || state == 'partial') {
@@ -283,7 +283,7 @@ class _CatalogPageState extends State<CatalogPage> {
                   : () => catalog.refresh(updates: true),
               icon: const Icon(YaruIcons.refresh, size: 18),
               tooltip:
-                  'Check PackageKit and configured Flatpak sources for updates',
+                  'Check ${catalog.rpmBackendName} and configured Flatpak sources for updates',
             ),
           ],
         ),
@@ -557,7 +557,7 @@ class _Sources extends StatelessWidget {
       ),
       const SizedBox(height: 16),
       const Text(
-        'System packages use the distribution’s PackageKit backend. Flatpak sources stay separate per installation, remote and branch.',
+        'System packages use the selected native provider for this distribution. Flatpak sources stay separate per installation, remote and branch.',
       ),
       const SizedBox(height: 20),
       if (catalog.busy) const YaruLinearProgressIndicator(strokeWidth: 2),

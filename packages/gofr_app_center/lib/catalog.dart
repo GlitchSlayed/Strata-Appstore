@@ -24,6 +24,10 @@ class Catalog extends ChangeNotifier {
   final bool readOnly;
   Set<String> transactionProviders = const {};
   String? transactionWarning;
+  String rpmBackend = 'packagekit';
+
+  String get rpmBackendName =>
+      rpmBackend == 'dnf5daemon' ? 'DNF5 daemon' : 'PackageKit';
   String transactionPhase = 'idle';
   int? transactionPercentage;
   bool confirming = false;
@@ -33,6 +37,7 @@ class Catalog extends ChangeNotifier {
 
   String sourceName(String source) {
     if (source == 'flatpak') return 'Flatpak';
+    if (rpmBackend == 'dnf5daemon') return 'RPM';
     final backend = sources
         .where((s) => s['provider'] == 'system')
         .firstOrNull?['backend'];
@@ -56,7 +61,13 @@ class Catalog extends ChangeNotifier {
     for (final source in sources) {
       final synced = source['synced'];
       final ttl = source['warning'] == '' ? 120 : 20;
-      if (synced is int && synced <= now && now - synced < ttl) {
+      final backendMatches =
+          source['provider'] != 'system' ||
+          (rpmBackend == 'dnf5daemon') == (source['backend'] == 'dnf5daemon');
+      if (backendMatches &&
+          synced is int &&
+          synced <= now &&
+          now - synced < ttl) {
         stale.remove(source['provider']);
       }
     }
@@ -130,6 +141,7 @@ class Catalog extends ChangeNotifier {
       ready = true;
       profile?.mark('catalog-ready');
       sources = (event['sources'] as List).cast<RecordMap>();
+      rpmBackend = event['rpm_backend'] as String? ?? 'packagekit';
       transactionProviders =
           (event['transaction_providers'] as List? ?? const [])
               .cast<String>()

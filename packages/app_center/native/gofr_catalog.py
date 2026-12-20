@@ -11,12 +11,14 @@ import argparse
 import contextlib
 import dataclasses
 import fcntl
+import functools
 import hashlib
 import html
 from html.parser import HTMLParser
 import importlib.util
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import sqlite3
@@ -790,9 +792,10 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
 
 
-def transaction_module():
-    name = "_gofr_native_transaction"
-    path = Path(__file__).resolve().with_name("gofr_transactions.py")
+@functools.lru_cache(maxsize=2)
+def _native_sibling(module):
+    name = "_strata_native_" + module
+    path = Path(__file__).resolve().with_name("gofr_" + module + ".py")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     # -I keeps the bundle off sys.path. Import only this exact sibling.
@@ -803,6 +806,40 @@ def transaction_module():
         sys.modules.pop(name, None)
         raise
     return module
+
+
+def transaction_module():
+    return _native_sibling("transactions")
+
+
+def native_dnf5():
+    return _native_sibling("dnf5")
+
+
+def rpm_backend(release=None):
+    if release is None:
+        try:
+            release = platform.freedesktop_os_release()
+        except OSError:
+            return "packagekit"
+    ancestors = release.get("ID_LIKE", "").lower().split()
+    return ("dnf5daemon" if release.get("ID", "").lower() == "fedora" or "fedora" in ancestors
+            else "packagekit")
+
+
+def rpm_reader(backend):
+    if backend != "dnf5daemon":
+        return packagekit_inventory
+
+    def dnf_read(*, updates=False):
+        from gi.repository import Gio, GLib
+        try:
+            native = native_dnf5()
+            return native.inventory(native.Daemon(Gio, GLib), updates=updates)
+        except Exception as exc:
+            raise InventoryUnavailable("The Fedora DNF5 daemon could not read RPMs: " + str(exc),
+                                       backend) from exc
+    return dnf_read
 
 
 def native_lock(path):
@@ -821,11 +858,16 @@ def native_lock(path):
 
 
 class Bridge:
-    def __init__(self, dbpath, send, providers=None, *, transactions=None, tx_api=None):
+    def __init__(self, dbpath, send, providers=None, *, transactions=None, tx_api=None, backend=None):
         self.path = dbpath
         self.send = send
         self.catalog = Catalog(dbpath)
-        self.providers = providers or {"system": system_sources, "flatpak": flatpak_sources}
+        self.rpm_backend = rpm_backend() if backend is None else backend
+        rpm_inventory = rpm_reader(self.rpm_backend)
+        self.providers = providers or {
+            "system": lambda **options: system_sources(inventory=rpm_inventory, **options),
+            "flatpak": flatpak_sources,
+        }
         self.refreshing = set()
         self.lock = threading.Lock()
         self.reviews = transactions
@@ -962,6 +1004,8 @@ class Bridge:
             job = self.operation
         if job is not None:
             job.join()
+        if self.reviews is not None:
+            self.reviews.invalidate()
         self.catalog.close()
 
     def _refresh(self, provider, collect, updates):
@@ -1043,14 +1087,23 @@ def main():
     parser.add_argument("--experimental-transactions", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--probe", action="store_true", help="Check native metadata libraries only")
     args = parser.parse_args()
+    backend = rpm_backend()
     if args.probe:
         report = {}
-        for name in ("AppStream", "PackageKitGlib", "Flatpak"):
+        libraries = ("AppStream", "Flatpak", *(("PackageKitGlib",) if backend == "packagekit" else ()))
+        for name in libraries:
             try:
                 load_gi(name)
                 report[name] = "available"
             except Exception as exc:
                 report[name] = str(exc)
+        if backend == "dnf5daemon":
+            try:
+                from gi.repository import Gio, GLib
+                native_dnf5()
+                report["DNF5-D-Bus"] = "available"
+            except (ValueError, ImportError, OSError) as exc:
+                report["DNF5-D-Bus"] = str(exc)
         print(json.dumps(report))
         return 0 if all(value == "available" for value in report.values()) else 1
     if not args.serve:
@@ -1079,25 +1132,31 @@ def main():
                 api = transaction_module()
                 from gi.repository import Gio
                 adapters = {}
-                for key, namespace, create in (
-                    ("system", "PackageKitGlib", lambda n: api.PackageKit(n, Gio)),
-                    ("flatpak", "Flatpak", lambda n: api.Flatpak(n, Gio, flatpak_locations)),
-                ):
+                definitions = [("flatpak", "Flatpak", lambda n: api.Flatpak(n, Gio, flatpak_locations))]
+                if backend == "packagekit":
+                    definitions.append(("system", "PackageKitGlib", lambda n: api.PackageKit(n, Gio)))
+                for key, namespace, create in definitions:
                     try:
                         adapters[key] = create(load_gi(namespace))
                     except (ValueError, ImportError):
                         continue
+                if backend == "dnf5daemon":
+                    try:
+                        from gi.repository import GLib
+                        adapters["system"] = api.Dnf5(native_dnf5(), Gio, GLib)
+                    except (ImportError, ValueError, OSError):
+                        unavailable = "The Fedora DNF5 D-Bus client could not load."
                 if adapters:
                     reviews = api.Reviews(adapters)
                 else:
                     unavailable = "Neither native package library is available."
             except (ImportError, OSError, ValueError):
                 unavailable = "The native transaction module could not load."
-    service = Bridge(cache_path(), send, transactions=reviews, tx_api=api)
+    service = Bridge(cache_path(), send, transactions=reviews, tx_api=api, backend=backend)
     service.alive = alive
     send({"event": "ready", "version": 1, "sources": service.catalog.status(),
           "transaction_providers": sorted(reviews.adapters) if reviews else [],
-          "transaction_warning": unavailable})
+          "transaction_warning": unavailable, "rpm_backend": backend})
     for raw in sys.stdin.buffer:
         request_id = None
         try:

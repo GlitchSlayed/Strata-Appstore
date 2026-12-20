@@ -87,6 +87,7 @@ class Selection:
     update: str | None
     commit: str
     update_package_id: str = ""
+    backend: str = ""
 
     @classmethod
     def from_snapshot(cls, app, variant, action, rows):
@@ -106,7 +107,7 @@ class Selection:
         return cls(app, variant, action, row["provider"], row["name"], row["package"],
                    row["package_id"], row["origin"], row["scope"], row["installed"],
                    row["version"], row["update"], row.get("commit", ""),
-                   row.get("update_package_id", ""))
+                   row.get("update_package_id", ""), row.get("backend", ""))
 
 
 @dataclasses.dataclass(frozen=True, order=True, slots=True)
@@ -177,12 +178,13 @@ class Reviews:
         self.pending: Approval | None = None
 
     def stage(self, selection):
-        self.pending = None
+        self.invalidate()
         adapter = self.adapters.get(selection.provider)
         if adapter is None:
             raise unavailable()
         plan = adapter.plan(selection)
         if plan.selection != selection:
+            self._discard(plan)
             raise changed()
         if not plan.executable:
             return plan.payload()
@@ -194,8 +196,15 @@ class Reviews:
         if self._matches(token):
             self.invalidate()
 
+    def _discard(self, plan):
+        release = getattr(self.adapters.get(plan.selection.provider), "discard", None)
+        if release is not None:
+            release(plan)
+
     def invalidate(self):
-        self.pending = None
+        approval, self.pending = self.pending, None
+        if approval is not None:
+            self._discard(approval.plan)
 
     def _matches(self, token):
         return bool(self.pending and isinstance(token, str) and TOKEN.fullmatch(token)
@@ -204,26 +213,28 @@ class Reviews:
     def accept(self, token, lookup, progress, guard=lambda: None):
         if not self._matches(token):
             raise Rejected("confirmation", "No matching plan is awaiting confirmation.")
-        approval = self.pending
-        self.invalidate()  # even a failed or lost execution must be re-reviewed
-        if self.clock() >= approval.until:
-            raise Rejected("expired", "This review has expired. Prepare a fresh plan.")
+        approval, self.pending = self.pending, None  # Consume before any native work.
         plan = approval.plan
         selected = plan.selection
         try:
-            current = lookup(selected.app, selected.variant, selected.action)
-        except (ValueError, KeyError, Rejected) as exc:
-            raise changed() from exc
-        if current != selected:
-            raise changed()
-        def check_deadline():
-            guard()
             if self.clock() >= approval.until:
-                raise Rejected("expired", "This review expired while checking the plan.")
-        # The provider must check the plan it will actually use, not one
-        # supplied by the frontend, before any call that can change packages.
-        self.adapters[selected.provider].apply(plan, progress, check_deadline)
-        return {"status": "applied", "provider": selected.provider, "action": selected.action}
+                raise Rejected("expired", "This review has expired. Prepare a fresh plan.")
+            try:
+                current = lookup(selected.app, selected.variant, selected.action)
+            except (ValueError, KeyError, Rejected) as exc:
+                raise changed() from exc
+            if current != selected:
+                raise changed()
+
+            def check_deadline():
+                guard()
+                if self.clock() >= approval.until:
+                    raise Rejected("expired", "This review expired while checking the plan.")
+
+            self.adapters[selected.provider].apply(plan, progress, check_deadline)
+            return {"status": "applied", "provider": selected.provider, "action": selected.action}
+        finally:
+            self._discard(plan)
 
 
 @contextlib.contextmanager
@@ -447,6 +458,196 @@ class PackageKit:
             raise Rejected("verify", "PackageKit finished but some reviewed versions are not in the installed inventory.",
                            uncertain=True)
 
+
+
+@dataclasses.dataclass(frozen=True)
+class DnfReview:
+    session: object
+    plan: Plan
+    before: frozenset
+    expected: frozenset
+    names: tuple[str, ...]
+    inbound_repos: frozenset[str]
+
+
+class Dnf5:
+    """A reviewed solver goal stays in one native session with its original owner."""
+    def __init__(self, native, gio, glib, *, arch=platform.machine, transport=None):
+        self.native, self.gio, self.glib, self.arch = native, gio, glib, arch
+        self.transport = transport or (lambda: native.Daemon(gio, glib))
+        self.held = None
+
+    @staticmethod
+    def installed_identity(package):
+        return (package.name, package.version, package.arch, package.origin)
+
+    def discard(self, plan):
+        if self.held is not None and self.held.plan is plan:
+            held, self.held = self.held, None
+            held.session.close()
+
+    def _requested(self, session, selection, trusted):
+        if (selection.backend != self.native.BACKEND or not RPM_NAME.fullmatch(selection.package)
+                or selection.package.lower().endswith(".rpm")):
+            raise changed()
+        installed = session.packages("installed", names=(selection.package,))
+        if selection.action == "install":
+            if installed:
+                raise changed()
+            if selection.origin == "fedora":
+                repos = trusted & RPM_SAFE_REPOS
+            else:
+                repos = trusted & {selection.origin}
+            available = session.packages("available", names=(selection.package,), limit_latest=True)
+            rows = {r for r in available if r.name == selection.package and r.repo in repos
+                    and r.arch in {self.arch(), "noarch"} and not r.installed}
+            arch_rows = {r for r in rows if r.arch == self.arch()}
+            rows = arch_rows or rows
+        else:
+            matches = [r for r in installed if r.get_id() == selection.package_id
+                       and selection.scope == "system:" + r.arch and selection.version == r.version]
+            if len(matches) != 1:
+                raise changed()
+            previous = matches[0]
+            if selection.action == "remove":
+                return previous, previous
+            if not selection.update_package_id:
+                raise changed()
+            rows = {r for r in session.packages("upgrades", names=(selection.package,), limit_latest=True)
+                    if r.get_id() == selection.update_package_id and r.name == previous.name
+                    and r.arch == previous.arch and r.repo in trusted and not r.installed and r.version != previous.version}
+        if len(rows) != 1:
+            raise unavailable("No unique signed RPM package matched the reviewed application and source.")
+        return rows.pop(), None if selection.action == "install" else previous
+
+    def _resolve(self, session, selection, target, prior, trusted):
+        verb = {"install": "install", "update": "upgrade", "remove": "remove"}[selection.action]
+        options = {"interactive": ("b", False)}
+        if verb != "remove":
+            options["repo_ids"] = ("as", [target.repo])
+        if verb == "install":
+            options.update(skip_unavailable=("b", False), skip_broken=("b", False))
+        convert = session.daemon.options
+        session.call("rpm.Rpm", verb, "(asa{sv})", ([target.full_nevra], convert(options)), "()")
+        records, result = session.call(
+            "Goal", "resolve", "(a{sv})", (convert({"allow_erasing": ("b", False),
+                                                   "interactive": ("b", False)}),),
+            "(a(sssa{sv}a{sv})u)", timeout=35000)
+        if result != 0 or not records:
+            raise unavailable("DNF5 did not produce a complete transaction without solver warnings.")
+        operations, incoming, outgoing, replacing = [], set(), set(), set()
+        parsed = []
+        for typ, action, _, _attrs, raw in _limited_jobs(records):
+            if typ.casefold() != "package":
+                raise unavailable("The DNF5 goal included changes outside the selected RPM package.")
+            action = action.casefold()
+            parsed.append((action, self.native.Package.from_goal(raw, installed=action in {"remove", "replaced"})))
+        names = tuple(sorted({package.name for _, package in parsed}))
+        before = frozenset(self.installed_identity(r) for r in session.packages("installed", names=names))
+        by_key = {}
+        for row in before:
+            by_key.setdefault((row[0], row[2]), set()).add(row)
+        for action, pkg in parsed:
+            identity = self.installed_identity(pkg)
+            if action == "replaced":
+                if identity not in before:
+                    raise changed()
+                replacing.add(identity)
+                outgoing.add(identity)
+                continue
+            if action == "remove":
+                if selection.action != "remove" or pkg.get_id() != target.get_id():
+                    raise unavailable("DNF5 proposed removing another package. This removal is not eligible.")
+                outgoing.add(identity)
+            elif action in {"install", "upgrade"}:
+                if (selection.action == "remove" or pkg.repo not in trusted
+                        or selection.action == "install" and action != "install"):
+                    raise unavailable("The DNF5 solver selected a non-additive or unchecked source.")
+                incoming.add(identity)
+            else:
+                raise unavailable("The DNF5 solver returned an unsupported package action.")
+            primary = pkg.get_id() == target.get_id()
+            old_rows = by_key.get((pkg.name, pkg.arch), set())
+            if action == "upgrade":
+                if len(old_rows) != 1:
+                    raise unavailable("DNF5 did not identify a unique installed version for this upgrade.")
+                (old,) = old_rows
+                outgoing.add(old)
+                previous = old[1]
+            else:
+                previous = prior.version if primary and prior is not None else ""
+            operations.append(Change("update" if action == "upgrade" else action, pkg.get_id(),
+                                     pkg.name, pkg.version, pkg.arch, pkg.origin, primary=primary,
+                                     previous_version=previous))
+        upgrade_keys = {(op.name, op.arch) for op in operations if op.action == "update"}
+        if any((row[0], row[2]) not in upgrade_keys for row in replacing):
+            raise unavailable("DNF5 proposed replacing a package outside the reviewed upgrades.")
+        if selection.action == "remove" and not outgoing <= before:
+            raise changed()
+        plan = Plan(selection, "DNF5 daemon", tuple(sorted(operations, key=lambda op:(not op.primary, op))),
+                    True, "The exact DNF5 transaction is held until you confirm. Fedora’s authorization and signature checks apply.",
+                    (session.owner, session.path, target.get_id()))
+        return DnfReview(session, plan, before, (before - outgoing) | incoming, names,
+                         frozenset(row[3] for row in incoming))
+
+    def plan(self, selection):
+        if self.held is not None:
+            self.discard(self.held.plan)
+        session = None
+        try:
+            daemon = self.transport()
+            session = daemon.open(available=selection.action != "remove", cache_only=False,
+                                  keep_dependencies=selection.action == "remove")
+            trusted = session.checked_repositories() if selection.action != "remove" else frozenset()
+            target, prior = self._requested(session, selection, trusted)
+            self.held = self._resolve(session, selection, target, prior, trusted)
+            return self.held.plan
+        except Rejected:
+            raise
+        except Exception as exc:
+            raise unavailable("The Fedora DNF5 daemon could not prepare an exact RPM plan.") from exc
+        finally:
+            if self.held is None and session is not None:
+                session.close()
+
+    def apply(self, approved, progress, check_deadline):
+        held = self.held
+        if held is None or held.plan is not approved:
+            raise changed()
+        self.held = None
+        try:
+            daemon = held.session.daemon
+            progress("checking", None)
+            with daemon.session() as current:
+                if current.owner != held.session.owner:
+                    raise changed()
+                installed = frozenset(self.installed_identity(r)
+                                      for r in current.packages("installed", names=held.names))
+                if installed != held.before or (held.inbound_repos and
+                                                not held.inbound_repos <= current.checked_repositories()):
+                    raise changed()
+            check_deadline()
+            progress("applying", None)
+            try:
+                options = daemon.options({"interactive": ("b", True), "offline": ("b", False),
+                                          "comment": ("s", "Strata Appstore reviewed RPM change")})
+                held.session.call("Goal", "do_transaction", "(a{sv})", (options,), "()",
+                                  timeout=600000, interactive=True)
+            except Exception as exc:
+                raise Rejected("dnf5", "DNF5 did not confirm completion. Verify the installed packages before retrying.",
+                               uncertain=True) from exc
+            progress("verifying", None)
+            try:
+                with daemon.session() as current:
+                    installed = frozenset(self.installed_identity(r)
+                                          for r in current.packages("installed", names=held.names))
+                    if installed != held.expected:
+                        raise changed()
+            except Exception as exc:
+                raise Rejected("verify", "DNF5 reported completion but the exact installed result could not be verified.",
+                               uncertain=True) from exc
+        finally:
+            held.session.close()
 
 
 class Flatpak:

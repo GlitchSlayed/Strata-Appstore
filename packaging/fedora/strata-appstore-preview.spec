@@ -5,23 +5,23 @@
 # The private loader finds these exact bundled libraries through its RUNPATH.
 %global __requires_exclude ^lib(flutter_linux_gtk|gtk_plugin|handy_flutter|handy_window_plugin|screen_retriever_linux_plugin|window_manager_plugin|yaru_window_linux_plugin)\\.so.*$
 Name:           strata-appstore-preview
-Version:        0.1.0~dev3
+Version:        0.1.0~dev5
 Release:        1%{?dist}
 Summary:        Strata Appstore developer preview
 License:        GPL-3.0-only AND LicenseRef-Bundled-ThirdParty
 URL:            https://github.com/GlitchSlayed/Strata-Appstore
-Source0:        Strata-Appstore-dev3-Linux-x86_64.tar.xz
+Source0:        Strata-Appstore-dev5-Linux-x86_64.tar.xz
 ExclusiveArch:  x86_64
 Requires:       python3
 Requires:       python3-gobject-base
 Requires:       appstream
-Requires:       PackageKit
-Requires:       PackageKit-glib
+Requires:       dnf5daemon-server >= 5.4.8
+Requires:       dnf5daemon-server-polkit
 Requires:       flatpak-libs
 
 %description
 A Fedora app store preview based on Ubuntu App Center using AppStream,
-PackageKit and Flatpak. Package changes require review. The bundled Flutter and
+the official DNF5 daemon, and Flatpak. Package changes require review. The bundled Flutter and
 dependency notices are installed alongside the application.
 
 %prep
