@@ -85,8 +85,8 @@ jobs:
           /usr/bin/python3 -I "$bundle/data/gofr_catalog.py" --probe
           desktop-file-validate "$bundle"/share/applications/*.desktop
 
-      - name: Archive CI build on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Archive the CI preview bundle
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           destination="$RUNNER_TEMP/strata-appstore-ci"
@@ -97,7 +97,7 @@ jobs:
           sha256sum strata-appstore-linux-x86_64.tar.xz > SHA256SUMS
 
       - name: Attach CI artifact to the workflow run
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: strata-appstore-linux-x86_64

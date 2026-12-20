@@ -12,13 +12,12 @@ class NavigationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final listTileTheme = theme.listTileTheme;
     final scope = YaruMasterTileScope.maybeOf(context);
     final isSelected = scope?.selected ?? false;
 
     final backgroundColor = isSelected
-        ? listTileTheme.selectedTileColor
-        : listTileTheme.tileColor;
+        ? theme.colorScheme.secondaryContainer
+        : Colors.transparent;
 
     return YaruMasterTile(
       title: title,
@@ -34,7 +33,7 @@ class NavigationTile extends StatelessWidget {
         borderRadius: const BorderRadius.all(
           Radius.circular(kYaruButtonRadius),
         ),
-        color: backgroundColor ?? theme.cardColor,
+        color: backgroundColor,
       ),
       leading: leading,
       trailing: trailing,
@@ -44,7 +43,7 @@ class NavigationTile extends StatelessWidget {
 }
 
 const sections = [
-  (label: 'Explore', icon: YaruIcons.compass, view: 'all'),
+  (label: 'Discover', icon: YaruIcons.compass, view: 'all'),
   (label: 'Installed', icon: YaruIcons.checkmark, view: 'installed'),
   (label: 'Updates', icon: YaruIcons.update, view: 'updates'),
   (label: 'Sources', icon: YaruIcons.package, view: 'sources'),

@@ -1,100 +1,77 @@
-// Ubuntu App Center card, adapted for GOFR's multi-source model.
+// SPDX-License-Identifier: GPL-3.0-only
 import 'package:gofr_app_center/layout.dart';
 import 'package:gofr_app_center/widgets/app_title.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:yaru/yaru.dart';
 
 class AppCard extends StatelessWidget {
   const AppCard({
     required this.title,
     required this.summary,
+    required this.onTap,
+    required this.footer,
+    required this.iconWidget,
     super.key,
-    this.onTap,
-    this.compact = false,
-
-    this.footer,
-    this.iconWidget,
   });
 
   final AppTitle title;
   final String summary;
-  final VoidCallback? onTap;
-  final bool compact;
-
-  final Widget? iconWidget;
-  final Widget? footer;
+  final VoidCallback onTap;
+  final Widget footer;
+  final Widget iconWidget;
 
   @override
   Widget build(BuildContext context) {
-    final cardLabel = [
-      '${title.title}.',
-      if (title.publisher != null) title.publisher!,
-      '$summary.',
-    ].join(' ');
-
-    return MergeSemantics(
-      child: Semantics(
-        button: true,
-        label: cardLabel,
-        child: YaruBanner(
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: BorderSide(color: colors.outlineVariant),
+    );
+    return Material(
+      color: colors.surfaceContainerLow,
+      clipBehavior: Clip.antiAlias,
+      shape: shape,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: shape,
+        focusColor: colors.primary.withValues(alpha: .16),
+        child: Padding(
           padding: const EdgeInsets.all(kCardSpacing),
-          onTap: onTap,
-          child: Flex(
-            direction: compact ? Axis.vertical : Axis.horizontal,
-            crossAxisAlignment: CrossAxisAlignment.center,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              iconWidget ?? const Icon(YaruIcons.application, size: kIconSize),
-              const SizedBox(width: kCardSpacing, height: kCardSpacing),
+              iconWidget,
+              const SizedBox(width: 12),
               Expanded(
-                child: _AppCardBody(
-                  title: title,
-                  summary: summary,
-                  footer: footer,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    title,
+                    if (summary.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        summary,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    DefaultTextStyle(
+                      style: theme.textTheme.labelMedium!.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                      child: footer,
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
         ),
       ),
-    );
-  }
-}
-
-class _AppCardBody extends StatelessWidget {
-  const _AppCardBody({required this.title, required this.summary, this.footer});
-
-  final Widget title;
-  final String summary;
-  final Widget? footer;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        ExcludeSemantics(
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 24),
-            child: Align(alignment: Alignment.bottomLeft, child: title),
-          ),
-        ),
-        if (summary.isNotEmpty) ...[
-          Flexible(
-            child: ExcludeSemantics(
-              child: Text(
-                summary,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-        ],
-        if (footer != null) ...[footer!],
-      ],
     );
   }
 }

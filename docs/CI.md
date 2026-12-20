@@ -12,8 +12,9 @@ and desktop metadata, runs the Python backend tests and both Flutter themes,
 and builds the Linux x86-64 bundle. Provider tests use local fixtures or
 fakes; CI does not install or remove applications through App Store.
 
-Successful pushes to main retain a checksummed workflow artifact for seven
-days. This is an Actions artifact, **not** a GitHub Release, Fedora package,
-or proof of a live Fedora desktop or package transaction.
+Successful builds on main and pull requests from branches in this repository
+retain a checksummed workflow artifact for seven days. The artifact contains
+the portable Linux preview bundle. Fedora desktop and package transaction
+verification still requires a real Fedora session.
 
 See [build and verification](GOFR.md) and [experimental transactions](GOFR-transactions.md).

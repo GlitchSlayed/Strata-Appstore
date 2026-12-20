@@ -151,7 +151,7 @@ class _StoreAppHome extends StatelessWidget {
         paneLayoutDelegate: YaruResizablePaneDelegate(
           initialPaneSize: kPaneWidth * textScalar.scale(1),
           minPaneSize: kPaneWidth * textScalar.scale(1),
-          minPageSize: kCardSizeWide.width + (kPagePadding * 2),
+          minPageSize: 360,
         ),
         appBar: YaruWindowTitleBar(
           title: const Text('Strata Appstore'),

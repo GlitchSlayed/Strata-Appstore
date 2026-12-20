@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/store_app.dart';
+import 'package:gofr_app_center/widgets/app_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
 
@@ -20,6 +21,9 @@ class Fixture extends Catalog {
     this.transactionExecutable = true,
     this.ttl = 90,
     this.rpmStale = false,
+    this.zeroUpdates = false,
+    this.partialUpdates = false,
+    this.alternateUpdateVariant = false,
   }) {
     if (transactionEnabled) transactionProviders = {'system', 'flatpak'};
     ready = true;
@@ -35,6 +39,16 @@ class Fixture extends Catalog {
   }
 
   final bool transactionEnabled, transactionExecutable, rpmStale;
+  final bool zeroUpdates, partialUpdates, alternateUpdateVariant;
+  bool failNextSearch = false;
+  bool reverseVariants = false;
+
+  void refreshVariants() {
+    reverseVariants = true;
+    revision++;
+    notifyListeners();
+  }
+
   final int ttl;
   final operations = <String>[];
   final sent = <RecordMap>[];
@@ -69,17 +83,29 @@ class Fixture extends Catalog {
     switch (op) {
       case 'refresh':
         if (data['updates'] == true) {
-          sources[0]['update_state'] = 'unavailable';
+          sources[0].addAll(
+            zeroUpdates
+                ? {
+                    'update_state': 'complete',
+                    'app_updates': 0,
+                    'other_updates': 0,
+                  }
+                : {'update_state': 'unavailable'},
+          );
           sources[1].addAll({
-            'update_state': 'complete',
-            'app_updates': 1,
-            'other_updates': 1,
+            'update_state': partialUpdates ? 'partial' : 'complete',
+            'app_updates': zeroUpdates ? 0 : 1,
+            'other_updates': zeroUpdates ? 0 : 1,
           });
         }
         return {'started': false};
       case 'search':
         final term = data['text'] as String;
         terms.add(term);
+        if (failNextSearch) {
+          failNextSearch = false;
+          throw const CatalogRequestError('Temporary catalog error.');
+        }
         if (term == 'delay') return delayed.future;
         return {
           'more': false,
@@ -94,7 +120,9 @@ class Fixture extends Catalog {
                       term == 'graphics' && [0, 2, 3].contains(index)) &&
                   (data['view'] == 'all' ||
                       (data['view'] == 'installed' && index % 3 == 0) ||
-                      (data['view'] == 'updates' && index == 3)) &&
+                      (data['view'] == 'updates' &&
+                          !zeroUpdates &&
+                          index == 3)) &&
                   (data['source'] != 'flatpak' || index < 4))
                 {
                   'id': item.$3,
@@ -111,7 +139,7 @@ class Fixture extends Catalog {
         final sample = examples.firstWhere((e) => e.$3 == data['app']);
         return {
           'variants': <RecordMap>[
-            for (final flat in [false, true])
+            for (final flat in reverseVariants ? [true, false] : [false, true])
               {
                 'component': sample.$3,
                 'name': sample.$1,
@@ -124,12 +152,17 @@ class Fixture extends Catalog {
                 'origin': flat ? 'flathub' : 'fedora',
                 'scope': flat ? 'user' : 'system:x86_64',
                 'package': flat ? 'app/org.gimp.GIMP/x86_64/stable' : 'gimp',
-                'installed': !flat,
+                'installed':
+                    !flat ||
+                    (alternateUpdateVariant && sample.$3 == 'openscad'),
                 'stale': !flat && rpmStale,
                 'version': '',
                 'backend': flat ? 'libflatpak' : 'dnf5',
                 'variant': flat ? 'flat' : 'system',
-                'update': null,
+                'update':
+                    flat && alternateUpdateVariant && sample.$3 == 'openscad'
+                    ? '2026.1'
+                    : null,
                 'metadata_id': 'system/package/fedora/gimp/stable',
                 if (flat)
                   'screenshots': [
@@ -165,7 +198,9 @@ class Fixture extends Catalog {
               'arch': 'x86_64',
               'branch': system ? '' : 'stable',
               'origin': system ? 'fedora' : 'flathub',
-              'version': system ? '3.0-1' : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
+              'version': system
+                  ? '3.0-1'
+                  : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
               'previous_version': system ? '2.10-1' : '',
             },
             if (action == 'install')
@@ -177,7 +212,8 @@ class Fixture extends Catalog {
                 'arch': 'x86_64',
                 'branch': '47',
                 'origin': 'flathub',
-                'version': 'cfefe40f00000000000000000000000000000000000000000000000000000000',
+                'version':
+                    'cfefe40f00000000000000000000000000000000000000000000000000000000',
                 'previous_version': '',
               },
           ],
@@ -214,11 +250,15 @@ class Fixture extends Catalog {
 Future<(GlobalKey, Fixture)> open(
   WidgetTester tester, {
   double width = 1240,
+  double height = 840,
+  double textScale = 1,
   Fixture? sample,
 }) async {
   final fixture = sample ?? Fixture();
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = Size(width, 840);
+  tester.view.physicalSize = Size(width, height);
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -578,7 +618,7 @@ void main() {
     final (key, fixture) = await open(tester);
     expect(find.text('GIMP'), findsOneWidget);
     expect(find.text('KiCad'), findsOneWidget);
-    expect(find.byType(YaruTabBar), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNWidgets(3));
     expect(find.byType(YaruSearchField), findsOneWidget);
     final context = tester.element(
       find.byKey(const ValueKey('catalog-search')),
@@ -662,5 +702,155 @@ void main() {
     expect(find.textContaining('dnf5'), findsOneWidget);
     expect(find.textContaining('libflatpak'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Discover changes from two columns to one and supports large text',
+    (tester) async {
+      await open(tester, textScale: 1.8);
+      final cards = find.byType(AppCard);
+      expect(
+        tester.getTopLeft(cards.at(0)).dy,
+        tester.getTopLeft(cards.at(1)).dy,
+      );
+
+      tester.view.physicalSize = const Size(800, 600);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(cards.at(0)).dx,
+        tester.getTopLeft(cards.at(1)).dx,
+      );
+      expect(
+        tester.getTopLeft(cards.at(0)).dy,
+        lessThan(tester.getTopLeft(cards.at(1)).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('search and provider survive returning from details', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(tester);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Flatpak'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('catalog-search'));
+    await tester.enterText(field, 'gim');
+    await tester.pumpAndSettle(const Duration(milliseconds: 80));
+    expect(find.text('Graphics & design'), findsNothing);
+    await tester.tap(find.text('GIMP'));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('gim'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Flatpak'))
+          .selected,
+      isTrue,
+    );
+    expect(find.text('GIMP'), findsOneWidget);
+    expect(fixture.terms.last, 'gim');
+
+    await tester.tap(field);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle(const Duration(milliseconds: 80));
+    expect(fixture.terms.last, '');
+    expect(find.text('Graphics & design'), findsOneWidget);
+  });
+
+  testWidgets('returning from an app keeps the catalog scroll offset', (
+    tester,
+  ) async {
+    await open(tester, width: 890, height: 600);
+    final catalog = find.byKey(const ValueKey('app-grid'));
+    final app = find.text('Chromium');
+    await tester.scrollUntilVisible(
+      app,
+      170,
+      scrollable: find
+          .descendant(of: catalog, matching: find.byType(Scrollable))
+          .first,
+    );
+    final view = tester.widget<CustomScrollView>(catalog);
+    final offset = view.controller!.offset;
+    await tester.tap(app);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(YaruBackButton).first);
+    await tester.pumpAndSettle();
+    expect(view.controller!.offset, offset);
+  });
+
+  testWidgets('failed searches can be retried with the same query', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(tester);
+    fixture.failNextSearch = true;
+    await tester.enterText(find.byKey(const ValueKey('catalog-search')), 'gim');
+    await tester.pumpAndSettle(const Duration(milliseconds: 80));
+    expect(find.text('Could not load apps.'), findsOneWidget);
+    expect(find.text('No apps match this search.'), findsNothing);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(fixture.terms.skip(1), ['gim', 'gim']);
+    expect(find.text('GIMP'), findsOneWidget);
+  });
+
+  testWidgets('updates only reports up to date for a complete provider check', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      sample: Fixture(zeroUpdates: true, partialUpdates: true),
+    );
+    await tester.tap(find.text('Updates').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Up to date'), findsNothing);
+    expect(find.textContaining('Flatpak: Incomplete check'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'RPM'));
+    await tester.pumpAndSettle();
+    expect(find.text('Up to date'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Updates opens the matching variant and preserves it after refresh',
+    (tester) async {
+      final (_, fixture) = await open(
+        tester,
+        sample: Fixture(alternateUpdateVariant: true),
+      );
+      await tester.tap(find.text('Updates').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenSCAD'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review update'), findsOneWidget);
+
+      fixture.refreshVariants();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Review update'));
+      await tester.pumpAndSettle();
+      expect(fixture.sent.last['variant'], 'flat');
+    },
+  );
+
+  testWidgets('read-only mode keeps package actions in preview', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(
+      tester,
+      sample: Fixture(readOnly: true, transactionEnabled: true),
+    );
+    await tester.tap(find.text('GIMP'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Read-only launch'), findsOneWidget);
+    await tester.tap(find.text('Review removal'));
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('preview'));
+    expect(fixture.operations, isNot(contains('plan_transaction')));
+    expect(find.byKey(confirmKey), findsNothing);
   });
 }
