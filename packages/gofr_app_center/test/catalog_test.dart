@@ -713,25 +713,22 @@ void main() {
 
       tester.view.physicalSize = const Size(800, 600);
       await tester.pumpAndSettle();
+      final catalog = find.byKey(const ValueKey('app-grid'));
       final scrollable = find
-          .descendant(
-            of: find.byKey(const ValueKey('app-grid')),
-            matching: find.byType(Scrollable),
-          )
+          .descendant(of: catalog, matching: find.byType(Scrollable))
           .first;
-      await tester.scrollUntilVisible(
-        find.text('GIMP'),
-        120,
-        scrollable: scrollable,
-      );
-      expect(
-        tester.getTopLeft(cards.at(0)).dx,
-        tester.getTopLeft(cards.at(1)).dx,
-      );
-      expect(
-        tester.getTopLeft(cards.at(0)).dy,
-        lessThan(tester.getTopLeft(cards.at(1)).dy),
-      );
+      final controller = tester.widget<CustomScrollView>(catalog).controller!;
+      Future<Offset> locateCard(String name) async {
+        final label = find.text(name);
+        await tester.scrollUntilVisible(label, 120, scrollable: scrollable);
+        final card = find.ancestor(of: label, matching: cards);
+        return tester.getTopLeft(card).translate(0, controller.offset);
+      }
+
+      final first = await locateCard('GIMP');
+      final second = await locateCard('Kdenlive');
+      expect(first.dx, second.dx);
+      expect(first.dy, lessThan(second.dy));
       expect(tester.takeException(), isNull);
     },
   );
