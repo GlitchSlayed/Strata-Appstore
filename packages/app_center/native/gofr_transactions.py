@@ -99,7 +99,9 @@ class Selection:
         if row is None:
             raise changed()
         if row.get("stale"):
-            raise unavailable("PackageKit could not recheck this RPM. Refresh its source before reviewing changes.")
+            raise unavailable("The Appstore could not recheck the selected package source. Refresh it before reviewing changes.")
+        if action == "update" and row.get("update_issue"):
+            raise unavailable(row["update_issue"])
         if row["provider"] not in {"system", "flatpak"} or type(row["installed"]) is not bool:
             raise unavailable("The installation state or package source is unknown.")
         if row["installed"] == (action == "install"):
@@ -210,7 +212,7 @@ class Reviews:
         return bool(self.pending and isinstance(token, str) and TOKEN.fullmatch(token)
                     and secrets.compare_digest(token, self.pending.token))
 
-    def accept(self, token, lookup, progress, guard=lambda: None):
+    def accept(self, token, lookup, progress, guard=lambda: None, *, on_dispatch=None):
         if not self._matches(token):
             raise Rejected("confirmation", "No matching plan is awaiting confirmation.")
         approval, self.pending = self.pending, None  # Consume before any native work.
@@ -231,7 +233,17 @@ class Reviews:
                 if self.clock() >= approval.until:
                     raise Rejected("expired", "This review expired while checking the plan.")
 
-            self.adapters[selected.provider].apply(plan, progress, check_deadline)
+            dispatched = False
+            def report(phase, amount):
+                nonlocal dispatched
+                if not dispatched and phase == "applying":
+                    check_deadline()
+                    if on_dispatch is not None:
+                        on_dispatch(plan)
+                    dispatched = True
+                progress(phase, amount)
+
+            self.adapters[selected.provider].apply(plan, report, check_deadline)
             return {"status": "applied", "provider": selected.provider, "action": selected.action}
         finally:
             self._discard(plan)
@@ -596,7 +608,8 @@ class Dnf5:
         session = None
         try:
             daemon = self.transport()
-            session = daemon.open(available=selection.action != "remove", cache_only=False,
+            session = daemon.open(available=selection.action != "remove",
+                                  metadata_only=selection.action != "remove",
                                   keep_dependencies=selection.action == "remove")
             trusted = session.checked_repositories() if selection.action != "remove" else frozenset()
             target, prior = self._requested(session, selection, trusted)
@@ -631,8 +644,12 @@ class Dnf5:
             try:
                 options = daemon.options({"interactive": ("b", True), "offline": ("b", False),
                                           "comment": ("s", "Strata Appstore reviewed RPM change")})
-                held.session.call("Goal", "do_transaction", "(a{sv})", (options,), "()",
-                                  timeout=600000, interactive=True)
+                run_goal = getattr(held.session, "run_goal", None)
+                if run_goal is None:
+                    held.session.call("Goal", "do_transaction", "(a{sv})", (options,), "()",
+                                      timeout=600000, interactive=True)
+                else:
+                    run_goal(options, progress)
             except Exception as exc:
                 raise Rejected("dnf5", "DNF5 did not confirm completion. Verify the installed packages before retrying.",
                                uncertain=True) from exc

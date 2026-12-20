@@ -37,6 +37,64 @@ class CatalogTests(unittest.TestCase):
         self.db.replace("system", [RPM])
         self.db.replace("flatpak", [FLAT])
 
+    def refresh_system(self, **domains):
+        return self.db.refresh_system({"backend": "dnf5daemon", "adapter": "dnf5daemon",
+                                       "domains": domains})
+
+    def test_independent_snapshots_survive_metadata_and_inventory_outages(self):
+        metadata = dataclasses.asdict(dataclasses.replace(RPM, origin="fedora"))
+        self.refresh_system(metadata=("complete", [metadata], ""),
+                            inventory=("complete", {"ids": [RPM.package_id], "backend": "dnf5daemon"}, ""))
+        self.refresh_system(metadata=("unavailable", None, "Missing AppStream data"),
+                            inventory=("complete", {"ids": [RPM.package_id], "backend": "dnf5daemon"}, ""))
+        rpm = self.db.details(RPM.group)[0]
+        self.assertTrue(rpm["installed"])
+        self.assertTrue(rpm["stale"])
+        system = next(row for row in self.db.status() if row["provider"] == "system")
+        self.assertEqual(system["health"]["metadata"]["state"], "unavailable")
+        self.assertEqual(system["health"]["inventory"]["state"], "complete")
+        self.assertIsNotNone(system["health"]["metadata"]["synced"])
+        self.refresh_system(metadata=("complete", [metadata], ""),
+                            inventory=("busy", None, "Package manager busy"))
+        self.assertTrue(self.db.search(view="installed", provider="system")["rows"])
+        self.assertTrue(self.db.details(RPM.group)[0]["stale"])
+
+    def test_exact_candidates_are_paged_and_discarded_after_authoritative_change(self):
+        candidate_id = "gnome-calculator;47;x86_64;updates"
+        candidates, _ = gc.candidate_rows(
+            [candidate_id, "kernel;2:6.0-1;x86_64;updates",
+             "libexample;2;i686;updates"], checked_repos={"updates"})
+        self.refresh_system(metadata=("complete", [dataclasses.asdict(RPM)], ""),
+                            inventory=("complete", {"ids": [RPM.package_id], "backend": "dnf5daemon"}, ""),
+                            updates=("complete", candidates, ""))
+        rpm = self.db.details(RPM.group)[0]
+        self.assertEqual(rpm["update_package_id"], candidate_id)
+        first = self.service.handle({"op": "system_updates", "limit": 1})
+        second = self.service.handle({"op": "system_updates", "limit": 1, "offset": 1})
+        self.assertEqual(first["rows"][0]["name"], "kernel")
+        self.assertTrue(first["more"])
+        self.assertEqual(second["rows"][0]["arch"], "i686")
+        self.assertFalse(second["more"])
+        self.refresh_system(updates=("unavailable", None, "Offline"))
+        self.assertEqual(self.db.details(RPM.group)[0]["update_package_id"], "")
+        self.assertTrue(self.db.system_updates(0, 1)["rows"][0]["cached"])
+        self.refresh_system(updates=("complete", [], ""))
+        self.assertFalse(self.db.system_updates(0, 1)["rows"])
+        self.assertIsNone(self.db.details(RPM.group)[0]["update"])
+
+    def test_ambiguous_and_unchecked_candidates_have_no_action(self):
+        candidates, ambiguous = gc.candidate_rows(
+            ["gnome-calculator;47;x86_64;updates", "gnome-calculator;47;x86_64;other",
+             "library;1;x86_64;other"], checked_repos={"updates"})
+        self.assertTrue(ambiguous)
+        self.refresh_system(metadata=("complete", [dataclasses.asdict(RPM)], ""),
+                            inventory=("complete", {"ids": [RPM.package_id], "backend": "dnf5daemon"}, ""),
+                            updates=("partial", candidates, "Ambiguous"))
+        rpm = self.db.details(RPM.group)[0]
+        self.assertEqual(rpm["update_package_id"], "")
+        self.assertTrue(rpm["update_issue"])
+        self.assertEqual(len(self.db.system_updates(0, 48)["rows"]), 3)
+
     def test_shared_app_id_unifies_without_merging_origins(self):
         variants = [FLAT, dataclasses.replace(FLAT, origin="fedora"),
                     dataclasses.replace(FLAT, scope="system:default"),
@@ -238,7 +296,7 @@ class CatalogTests(unittest.TestCase):
 def fake_pk(*, locked=False, roles=32 | 512, filters=4, backend="dnf5"):
     control = Mock()
     control.props = NS(backend_name=backend, roles=roles, filters=filters, locked=locked)
-    client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates"])
+    client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates", "refresh_cache"])
     for method, version in ((client.get_packages, "46"), (client.get_updates, "47")):
         package = Mock()
         package.get_name.return_value = RPM.package
@@ -330,6 +388,29 @@ class ProviderTests(unittest.TestCase):
             listing=lambda:[row], inventory=lambda **kwargs:gc.packagekit_inventory(pk, **kwargs))
         self.assertIsNone(items[0].installed)
         self.assertIn("unknown", warning)
+
+    def test_packagekit_keeps_updates_when_inventory_is_unavailable(self):
+        pk = fake_pk(roles=512, backend="aptcc")
+        result = gc.read_packagekit(pk, updates=True)
+        self.assertEqual(result["backend"], "aptcc")
+        self.assertEqual(result["domains"]["inventory"][0], "unavailable")
+        self.assertEqual(result["domains"]["updates"][0], "complete")
+        pk.Client.new().get_packages.assert_not_called()
+        pk.Client.new().refresh_cache.assert_not_called()
+
+    def test_packagekit_explicit_refresh_obeys_advertised_role(self):
+        pk = fake_pk(backend="aptcc")
+        result = gc.read_packagekit(pk, updates=True, repositories=True)
+        self.assertEqual(result["domains"]["repositories"][0], "unsupported")
+        client = pk.Client.new()
+        client.refresh_cache.assert_not_called()
+        pk.RoleEnum.REFRESH_CACHE = 12
+        pk.Control.new().props.roles |= 1 << 12
+        client.refresh_cache.return_value.get_error_code.return_value = None
+        client.refresh_cache.return_value.get_exit_code.return_value = 1
+        self.assertEqual(gc.read_packagekit(pk, updates=True, repositories=True)
+                         ["domains"]["repositories"][0], "complete")
+        self.assertIs(client.refresh_cache.call_args.args[0], False)
 
     def test_flatpak_scope_and_installed_only_origin_survive(self):
         def install(user):

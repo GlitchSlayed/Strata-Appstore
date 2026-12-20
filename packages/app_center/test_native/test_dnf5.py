@@ -55,6 +55,8 @@ class Session:
         self.daemon.events.append((iface, method, self.path, args, flags))
         if iface == "rpm.Rpm":
             return ()
+        if method == "read_all_repos":
+            return (True,)
         if method == "resolve":
             return (self.daemon.solver, self.daemon.result)
         if method == "do_transaction":
@@ -124,6 +126,18 @@ class DnfInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact NEVRA"):
             dnf.Package.parse(dict(name="editor", evr="1-1.fc45", arch="x86_64",
                                    repo_id="updates", is_installed=False, full_nevra=NEW.full_nevra))
+
+    def test_repository_loading_is_network_enabled_only_on_explicit_request(self):
+        daemon = Daemon(installed=(OLD,))
+        first = dnf.read_system(daemon, updates=True)
+        self.assertEqual(first["domains"]["updates"][0], "complete")
+        self.assertFalse(any(event[1].get("cache_only") is False
+                             for event in daemon.events if event[0] == "open"))
+        second = dnf.read_system(daemon, updates=True, repositories=True)
+        self.assertEqual(second["domains"]["repositories"][0], "complete")
+        self.assertEqual(sum(event[1].get("cache_only") is False
+                             for event in daemon.events if event[0] == "open"), 1)
+        self.assertTrue(all(session.closed for session in daemon.sessions))
 
     def test_ambiguous_updates_and_missing_inventory_do_not_look_current(self):
         other = package(version=NEW.version, repo="fedora")

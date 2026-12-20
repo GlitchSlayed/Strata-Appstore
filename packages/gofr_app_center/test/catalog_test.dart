@@ -99,6 +99,21 @@ class Fixture extends Catalog {
           });
         }
         return {'started': false};
+      case 'system_updates':
+        return {
+          'rows': <RecordMap>[
+            {
+              'name': 'kernel',
+              'version': '6.13',
+              'arch': 'x86_64',
+              'repo': 'updates',
+            },
+          ],
+          'more': false,
+        };
+      case 'refresh_repositories':
+      case 'recheck_operation':
+        return {'started': false};
       case 'search':
         final term = data['text'] as String;
         terms.add(term);
@@ -859,5 +874,45 @@ void main() {
     expect(fixture.operations, contains('preview'));
     expect(fixture.operations, isNot(contains('plan_transaction')));
     expect(find.byKey(confirmKey), findsNothing);
+  });
+  testWidgets(
+    'Update actions distinguish repository refresh from cached discovery',
+    (tester) async {
+      final (_, fixture) = await open(tester);
+      await tester.tap(find.text('Updates').first);
+      await tester.pumpAndSettle();
+      expect(fixture.operations, contains('refresh'));
+      expect(fixture.operations, isNot(contains('refresh_repositories')));
+      await tester.tap(find.text('Refresh repositories'));
+      await tester.pumpAndSettle();
+      expect(fixture.operations, contains('refresh_repositories'));
+
+      final packages = find.text('Other system packages');
+      await tester.ensureVisible(packages);
+      await tester.pumpAndSettle();
+      await tester.tap(packages);
+      await tester.pumpAndSettle();
+      expect(fixture.operations, contains('system_updates'));
+      expect(find.text('kernel'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Uncertain outcomes offer a read-only installed-state check', (
+    tester,
+  ) async {
+    final fixture = Fixture()
+      ..receipts = [
+        {'provider': 'system', 'application': 'GIMP', 'state': 'submitted'},
+      ];
+    await open(tester, sample: fixture);
+    await tester.tap(find.text('Sources').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Completion could not be verified.'), findsOneWidget);
+    await tester.tap(find.text('Recheck installed state'));
+    await tester.pumpAndSettle();
+    expect(fixture.sent.last, {
+      'op': 'recheck_operation',
+      'provider': 'system',
+    });
   });
 }

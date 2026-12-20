@@ -109,7 +109,8 @@ class _TransactionReviewState extends State<TransactionReview> {
       if (mounted)
         setState(() {
           applying = false;
-          outcome = 'The app could not protect this window during an operation. No request was sent.';
+          outcome =
+              'The app could not protect this window during an operation. No request was sent.';
         });
       return;
     }
@@ -135,7 +136,8 @@ class _TransactionReviewState extends State<TransactionReview> {
             CatalogRequestError(:final message, uncertain: true) =>
               '$message The system state may have changed. Check Installed before trying again.',
             CatalogRequestError(:final message) => message,
-            _ => 'The operation did not report completion. Check Installed before trying again.',
+            _ =>
+              'The operation did not report completion. Check Installed before trying again.',
           };
         });
     } finally {
@@ -290,6 +292,8 @@ class _TransactionReviewState extends State<TransactionReview> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(switch (widget.catalog.transactionPhase) {
+                                'downloading' =>
+                                  'Downloading the reviewed packages…',
                                 'applying' => 'Applying the reviewed change…',
                                 'verifying' => 'Verifying installed versions…',
                                 _ => 'Rechecking the approved plan…',
