@@ -28,7 +28,9 @@ class TransactionPlan {
       ticket = data['executable'] == true ? data['ticket'] as String? : null {
     if (operations.isEmpty ||
         operations.length > 128 ||
-        operations.where((row) => row['primary'] == true).length != 1) {
+        (isBatch
+            ? !operations.any((row) => row['primary'] == true)
+            : operations.where((row) => row['primary'] == true).length != 1)) {
       throw const FormatException(
         'The review did not contain a complete package plan.',
       );
@@ -38,6 +40,18 @@ class TransactionPlan {
   final List<RecordMap> operations;
   final int? downloadBytes, lifetime;
   final String? ticket;
+
+  bool get isBatch => provider == 'batch';
+
+  static String formatDestination(String provider, String scope) =>
+      provider == 'system'
+      ? 'System packages'
+      : scope == 'user'
+      ? 'Current user'
+      : switch (scope.split(':')) {
+          ['system', final name] => 'System Flatpak · $name',
+          _ => scope,
+        };
 
   String get destination => scope == 'user'
       ? 'Current user'
@@ -194,7 +208,11 @@ class _TransactionReviewState extends State<TransactionReview> {
   Widget _operation(RecordMap entry) {
     final action = entry['action'] as String;
     final primary = entry['primary'] == true;
+    final provider = entry['provider'] as String? ?? widget.plan.provider;
+    final scope = entry['scope'] as String? ?? widget.plan.scope;
     final variant = [
+      if (widget.plan.isBatch)
+        TransactionPlan.formatDestination(provider, scope),
       entry['origin'],
       entry['arch'],
       entry['branch'],
@@ -205,9 +223,9 @@ class _TransactionReviewState extends State<TransactionReview> {
         ? '$old\n→ $next'
         : next;
     return YaruListTile.square(
-      key: ValueKey(entry['target']),
+      key: ValueKey((provider, scope, entry['target'])),
       leading: Icon(
-        primary && widget.plan.provider == 'flatpak'
+        primary && provider == 'flatpak'
             ? YaruIcons.package_flatpak
             : YaruIcons.package,
       ),
@@ -217,7 +235,7 @@ class _TransactionReviewState extends State<TransactionReview> {
         children: [
           if (variant.isNotEmpty)
             Text([if (!primary) 'Dependency', variant].join('  ·  ')),
-          if (widget.plan.provider == 'flatpak')
+          if (provider == 'flatpak')
             _commitText(next, old)
           else
             SelectableText('Version $version'),
@@ -243,7 +261,11 @@ class _TransactionReviewState extends State<TransactionReview> {
           appBar: YaruWindowTitleBar(
             leading: applying ? null : YaruBackButton(onPressed: _back),
             title: Text(
-              p.action == 'remove' ? 'Review removal' : 'Review ${p.action}',
+              p.isBatch
+                  ? 'Review app updates'
+                  : p.action == 'remove'
+                  ? 'Review removal'
+                  : 'Review ${p.action}',
             ),
           ),
           body: SingleChildScrollView(
@@ -255,14 +277,15 @@ class _TransactionReviewState extends State<TransactionReview> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '$label ${p.application}',
+                      p.isBatch ? p.application : '$label ${p.application}',
                       style: theme.textTheme.headlineMedium,
                     ),
                     const SizedBox(height: 8),
-                    Text(
-                      '${p.destination}  ·  ${p.backend}',
-                      style: theme.textTheme.titleMedium,
-                    ),
+                    if (!p.isBatch)
+                      Text(
+                        '${p.destination}  ·  ${p.backend}',
+                        style: theme.textTheme.titleMedium,
+                      ),
                     const SizedBox(height: 20),
                     Text(p.note),
                     const SizedBox(height: 16),
@@ -333,7 +356,7 @@ class _TransactionReviewState extends State<TransactionReview> {
                         spacing: 12,
                         runSpacing: 6,
                         children: [
-                          OutlinedButton(
+                          TextButton(
                             onPressed: _back,
                             child: Text(hasReview ? 'Cancel' : 'Back'),
                           ),

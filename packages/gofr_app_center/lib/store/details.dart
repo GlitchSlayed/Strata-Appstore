@@ -309,7 +309,10 @@ class _AppDetailsState extends State<AppDetails> {
                               child: const Text('Review update'),
                             ),
                           if (row['installed'] == true)
-                            OutlinedButton(
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: theme.colorScheme.error,
+                              ),
                               onPressed: awaiting
                                   ? null
                                   : () => _review('remove'),

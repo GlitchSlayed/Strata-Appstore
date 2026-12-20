@@ -8,6 +8,8 @@ import 'package:gofr_app_center/layout.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/details.dart';
 import 'package:gofr_app_center/store/store_pages.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
+import 'package:gofr_app_center/store/transaction_review.dart';
 import 'package:gofr_app_center/widgets/app_card.dart';
 import 'package:gofr_app_center/widgets/category_banner.dart';
 import 'package:gofr_app_center/widgets/app_title.dart';
@@ -471,6 +473,50 @@ class CatalogPageState extends State<CatalogPage> {
         : 'No app updates listed for these sources.';
   }
 
+  bool _planningUpdates = false;
+  String? _updatePlanError;
+
+  bool get _canUpdateAll =>
+      _canRefresh &&
+      !_planningUpdates &&
+      catalog.sources.any(
+        (status) =>
+            catalog.supportsTransactionPlan(status['provider'] as String) &&
+            status['update_state'] == 'complete' &&
+            (status['app_updates'] as int? ?? 0) > 0,
+      );
+
+  Future<void> _reviewUpdates() async {
+    if (!_canUpdateAll) return;
+    setState(() {
+      _planningUpdates = true;
+      _updatePlanError = null;
+    });
+    String? ticket;
+    try {
+      final result = await catalog.send('plan_updates');
+      ticket = result['ticket'] as String?;
+      if (!mounted) return;
+      final plan = TransactionPlan(result);
+      if (plan.ticket == null) {
+        throw const CatalogRequestError(
+          'The app updates could not be reviewed.',
+        );
+      }
+      await Navigator.of(context, rootNavigator: true).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => TransactionReview(plan: plan, catalog: catalog),
+        ),
+      );
+      ticket = null;
+    } catch (error) {
+      if (mounted) setState(() => _updatePlanError = error.toString());
+    } finally {
+      if (ticket != null) await catalog.dismissTransaction(ticket);
+      if (mounted) setState(() => _planningUpdates = false);
+    }
+  }
+
   Widget _toolbar(BuildContext context, String label, bool updates) {
     final theme = Theme.of(context);
     return Column(
@@ -507,7 +553,10 @@ class CatalogPageState extends State<CatalogPage> {
             key: const ValueKey('catalog-search'),
             autofocus: false,
             height: MediaQuery.textScalerOf(context).scale(16) + 30,
-            style: YaruSearchFieldStyle.outlined,
+            style: MediaQuery.highContrastOf(context)
+                ? YaruSearchFieldStyle.outlined
+                : YaruSearchFieldStyle.filled,
+            fillColor: theme.storeSurface,
             clearIconSemanticLabel: 'Clear search',
             controller: text,
             focusNode: focus,
@@ -534,23 +583,48 @@ class CatalogPageState extends State<CatalogPage> {
                 ),
                 selected: source == choice,
                 showCheckmark: false,
+                side: MediaQuery.highContrastOf(context)
+                    ? null
+                    : BorderSide.none,
+                backgroundColor: theme.storeSurface,
+                selectedColor: theme.colorScheme.secondaryContainer,
+                labelStyle: TextStyle(
+                  color: source == choice
+                      ? theme.colorScheme.onSecondaryContainer
+                      : theme.colorScheme.onSurface,
+                ),
                 onSelected: (_) => _filter(choice),
               ),
           ],
         ),
         if (updates) ...[
           const SizedBox(height: 16),
-          if (source != 'flatpak')
-            OutlinedButton(
-              onPressed: _canRefresh && catalog.canRefreshRepositories
-                  ? catalog.refreshRepositories
-                  : null,
-              child: Text(
-                catalog.refreshingRepositories
-                    ? 'Refreshing repositories…'
-                    : 'Refresh repositories',
-              ),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!catalog.readOnly)
+                FilledButton(
+                  onPressed: _canUpdateAll ? _reviewUpdates : null,
+                  child: Text(
+                    _planningUpdates ? 'Preparing updates…' : 'Update All',
+                  ),
+                ),
+              if (source != 'flatpak')
+                FilledButton.tonal(
+                  onPressed: _canRefresh && catalog.canRefreshRepositories
+                      ? catalog.refreshRepositories
+                      : null,
+                  child: Text(
+                    catalog.refreshingRepositories
+                        ? 'Refreshing repositories…'
+                        : 'Refresh repositories',
+                  ),
+                ),
+            ],
+          ),
+          if (_updatePlanError case final String error)
+            Semantics(liveRegion: true, child: Text(error)),
           if (source != 'flatpak')
             _HealthLine(
               label: 'Repository refresh',

@@ -19,5 +19,5 @@ if grep -Eq '^  (snapd|snapcraft_launcher):' pubspec.lock; then
 fi
 dart analyze lib test
 flutter test
-GOFR_TEST_THEME=adwaita-blue flutter test
+GOFR_TEST_THEME=adwaita-teal flutter test
 flutter build linux --release --no-pub

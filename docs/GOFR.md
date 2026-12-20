@@ -26,7 +26,7 @@ cd bundle
 
 First-launch alternatives: `--search inkscape`, `--installed`, or `--updates`. Add `--read-only` to browse without enabling any package operations. If an instance already owns the desktop application ID, launch requests focus that window. Ctrl+F searches, Esc goes back or clears search, Alt+Left and mouse Back return from a detail page, Ctrl+Q exits. The optional desktop file and icon are under `share/`; distributors should export them under the XDG data prefix and provide the executable on PATH without separating it from its data and lib directories.
 
-Target session: Strata Wayland. The GTK runner is independent of GNOME Shell, but it and the Yaru plugins still need working desktop services. Yaru's theme detection reads the desktop when supported. Under `FLUTTER_TEST`, Linux variant detection is deliberately disabled by Yaru. Tests validate the native Flutter Yaru default and can select its Adwaita Blue variant explicitly. Neither verifies an actual compositor, portal or theme-change event.
+Target session: Strata Wayland. The GTK runner is independent of GNOME Shell, but it and the Yaru plugins still need working desktop services. The storefront defaults to Yaru’s Adwaita Blue variant and follows the system’s light, dark, and high-contrast preference. Tests exercise Adwaita Blue and Adwaita Teal. Neither verifies an actual compositor, portal or theme-change event.
 
 [Reviewed package transactions](GOFR-transactions.md) are available by default on supported sources. Native applies have been exercised with test fixtures, not a live Fedora session.
 
@@ -49,7 +49,7 @@ cd packages/gofr_app_center
 flutter pub get --enforce-lockfile
 dart analyze lib test
 flutter test
-GOFR_TEST_THEME=adwaita-blue flutter test
+GOFR_TEST_THEME=adwaita-teal flutter test
 ```
 
 A widget capture is opt-in: set `GOFR_CAPTURE_DIR` to an existing empty directory and optionally `GOFR_TEST_ICONS` to a local directory of matching 128px app PNGs. Only tests have a sample catalog. The installed app contains no sample apps, no fabricated ratings, and no performance promise.

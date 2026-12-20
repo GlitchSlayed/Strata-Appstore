@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/store_app.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
 import 'package:gofr_app_center/widgets/app_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
@@ -189,6 +190,37 @@ class Fixture extends Catalog {
               },
           ],
         };
+      case 'plan_updates':
+        return {
+          'application': '2 app updates',
+          'backend': '',
+          'provider': 'batch',
+          'scope': '',
+          'action': 'update',
+          'note': 'Each app source verifies its reviewed changes.',
+          'changes': [
+            for (final (name, provider, scope, version) in [
+              ('Editor', 'system', 'system:x86_64', '47'),
+              ('Viewer', 'flatpak', 'user', 'abcdef'),
+            ])
+              {
+                'name': name,
+                'target': name,
+                'provider': provider,
+                'scope': scope,
+                'action': 'update',
+                'primary': true,
+                'arch': 'x86_64',
+                'branch': '',
+                'origin': 'updates',
+                'version': version,
+                'previous_version': '',
+              },
+          ],
+          'executable': true,
+          'ticket': fakeTicket,
+          'valid_seconds': 90,
+        };
       case 'plan_transaction':
         final system = data['variant'] == 'system';
         final action = data['action'] as String;
@@ -313,20 +345,21 @@ Future<(GlobalKey, Fixture)> open(
     );
   }
   final key = GlobalKey();
-  final blue = Platform.environment['GOFR_TEST_THEME'] == 'adwaita-blue';
+  final blue = Platform.environment['GOFR_TEST_THEME'] == 'adwaita-teal';
   await tester.pumpWidget(
     RepaintBoundary(
       key: key,
       child: Stack(
         textDirection: TextDirection.ltr,
         children: [
-          StoreApp(
-            catalog: fixture,
-            profile: Profile(),
-            themeData: YaruThemeData(
-              variant: blue ? YaruVariant.adwaitaBlue : null,
-            ),
-          ),
+          if (blue)
+            StoreApp(
+              catalog: fixture,
+              profile: Profile(),
+              themeData: const YaruThemeData(variant: YaruVariant.adwaitaTeal),
+            )
+          else
+            StoreApp(catalog: fixture, profile: Profile()),
           Positioned(
             left: 20,
             bottom: 22,
@@ -335,8 +368,8 @@ Future<(GlobalKey, Fixture)> open(
                 fixture.transactionEnabled
                     ? 'SAMPLE CATALOG · MOCK PACKAGE SERVICE'
                     : blue
-                    ? 'SAMPLE CATALOG\nYARU · ADWAITA BLUE'
-                    : 'SAMPLE CATALOG\nYARU · DEFAULT DARK',
+                    ? 'SAMPLE CATALOG\nYARU · ADWAITA TEAL'
+                    : 'SAMPLE CATALOG\nYARU · ADWAITA BLUE',
                 textDirection: TextDirection.ltr,
                 style: const TextStyle(
                   fontSize: 11,
@@ -638,6 +671,12 @@ void main() {
     final theme = Theme.of(context);
     final yaru = YaruTheme.of(context);
     expect(theme.brightness, Brightness.dark);
+    expect(
+      yaru.variant,
+      Platform.environment['GOFR_TEST_THEME'] == 'adwaita-teal'
+          ? YaruVariant.adwaitaTeal
+          : YaruVariant.adwaitaBlue,
+    );
     expect(theme.colorScheme.primary, yaru.darkTheme.colorScheme.primary);
     expect(
       theme.textTheme.bodyMedium?.fontFamily,
@@ -914,5 +953,44 @@ void main() {
       'op': 'recheck_operation',
       'provider': 'system',
     });
+  });
+  testWidgets('Update All reviews the batch before sending a confirmation', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(
+      tester,
+      sample: Fixture(transactionEnabled: true),
+    );
+    await tester.tap(find.text('Updates').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update All'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 app updates'), findsOneWidget);
+    expect(find.text('Update Editor'), findsOneWidget);
+    expect(find.text('Update Viewer'), findsOneWidget);
+    expect(fixture.operations, contains('plan_updates'));
+    expect(fixture.operations, isNot(contains('confirm_transaction')));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('dismiss_transaction'));
+  });
+  testWidgets('Adwaita card text has readable contrast in light and dark', (
+    tester,
+  ) async {
+    await open(tester);
+    for (final brightness in [Brightness.dark, Brightness.light]) {
+      tester.platformDispatcher.platformBrightnessTestValue = brightness;
+      await tester.pumpAndSettle();
+      final theme = Theme.of(tester.element(find.byType(AppCard).first));
+      expect(theme.brightness, brightness);
+      final colors = [
+        theme.storeSurface.computeLuminance(),
+        theme.storeSecondaryText.computeLuminance(),
+      ]..sort();
+      expect(
+        (colors.last + .05) / (colors.first + .05),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
   });
 }
