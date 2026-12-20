@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
 
     for name in ("gofr-app-center", "lib/libapp.so", "data/gofr_catalog.py",
-                 "data/gofr_transactions.py", "data/gofr_dnf5.py"):
+                 "data/gofr_transactions.py"):
         if not (args.bundle / name).is_file():
             parser.error(f"Not a complete Strata Appstore build: {name} missing")
     for path in args.bundle.rglob("*"):

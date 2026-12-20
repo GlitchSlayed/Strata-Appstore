@@ -1,6 +1,6 @@
 # Strata Appstore
 
-A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The Strata build target has **no Snap dependency**. Its local catalog uses AppStream, Fedora’s DNF5 daemon or PackageKit, and libflatpak.
+A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The Strata build target has **no Snap dependency**. Its local catalog uses AppStream, PackageKit, and libflatpak. RPM operations go through PackageKit only; Strata does not invoke DNF directly.
 
 [Package actions](docs/GOFR-transactions.md) require you to review and confirm the exact change. Use `--read-only` if you only want to browse. This preview gains support provider by provider; see the linked limits before applying. Desktop integration uses a GTK3/libhandy host with Yaru Flutter widgets, not libadwaita widgets.
 

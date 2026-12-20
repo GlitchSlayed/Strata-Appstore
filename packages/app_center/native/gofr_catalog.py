@@ -17,7 +17,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import sqlite3
 import stat
@@ -299,8 +298,15 @@ def packagekit_inventory(pk=None, *, updates=False):
         return bool(int(props.roles) & (1 << int(role)))
     if props.locked:
         raise RuntimeError("PackageKit is busy. Try again after that transaction finishes.")
-    if not supports(pk.RoleEnum.GET_PACKAGES) or not int(props.filters) & (1 << int(pk.FilterEnum.INSTALLED)):
-        raise RuntimeError(f"{backend} does not advertise installed-package listing")
+    if not supports(pk.RoleEnum.GET_PACKAGES):
+        raise RuntimeError(f"{backend} does not advertise the PackageKit GetPackages role")
+    installed_filter = 1 << int(pk.FilterEnum.INSTALLED)
+    # PackageKit's DNF5 backend implements the INSTALLED filter despite
+    # reporting a zero filter mask. Its returned inventory still must pass
+    # the checks below; no direct DNF fallback is used.
+    dnf5_declares_no_filters = backend.lower() == "dnf5" and int(props.filters) == 0
+    if not int(props.filters) & installed_filter and not dnf5_declares_no_filters:
+        raise RuntimeError(f"{backend} does not advertise the PackageKit installed filter")
     client = pk.Client.new()
     client.set_interactive(False)
     client.set_background(True)
@@ -314,10 +320,12 @@ def packagekit_inventory(pk=None, *, updates=False):
             raise RuntimeError("Incomplete PackageKit response")
         return result.get_package_array()
     by_name = {}
-    records = read(client.get_packages, 1 << int(pk.FilterEnum.INSTALLED))
+    records = read(client.get_packages, installed_filter)
     if not records:
-        raise RuntimeError("PackageKit returned no installed system packages")
+        raise RuntimeError(f"PackageKit ({backend}) returned an empty installed-package inventory")
     for package in records:
+        if package.get_info() != pk.InfoEnum.INSTALLED:
+            raise RuntimeError(f"PackageKit ({backend}) returned unverified installed-package state")
         by_name.setdefault(package.get_name(), []).append(package)
     available = {}
     warning = ""
@@ -333,27 +341,7 @@ def packagekit_inventory(pk=None, *, updates=False):
     return backend, by_name, available, warning
 
 
-def native_system_inventory(*, updates=False):
-    try:
-        distro = platform.freedesktop_os_release()
-    except OSError:
-        distro = {}
-    if distro.get("ID") == "fedora" or "fedora" in distro.get("ID_LIKE", "").split():
-        try:
-            dnf = bundle_module("gofr_dnf5")
-            from gi.repository import Gio, GLib
-            return dnf.inventory(dnf.Daemon(Gio, GLib), updates=updates)
-        except Exception as exc:
-            # Prefer the DNF5 error when PackageKit cannot establish inventory
-            # either. Never report unsuccessful listing as no installed apps.
-            try:
-                return packagekit_inventory(updates=updates)
-            except Exception:
-                raise RuntimeError("Fedora DNF5 inventory unavailable: " + str(exc)) from exc
-    return packagekit_inventory(updates=updates)
-
-
-def system_sources(*, updates=False, listing=native_appstream, inventory=native_system_inventory):
+def system_sources(*, updates=False, listing=native_appstream, inventory=packagekit_inventory):
     entries = list(listing())
     if not entries:
         return [], "No packaged desktop apps in the local AppStream catalog.", ""
@@ -486,17 +474,12 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
 
 
-def bundle_module(module):
-    if module not in {"gofr_dnf5", "gofr_transactions"}:
-        raise ValueError("Unknown bundled provider")
-    name = "_strata_appstore_" + module
-    if name in sys.modules:
-        return sys.modules[name]
-    path = Path(__file__).resolve().with_name(module + ".py")
+def transaction_module():
+    name = "_gofr_native_transaction"
+    path = Path(__file__).resolve().with_name("gofr_transactions.py")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    # -I deliberately keeps the bundle off sys.path. Load only the named,
-    # adjacent module rather than making arbitrary siblings importable.
+    # -I keeps the bundle off sys.path. Import only this exact sibling.
     sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
@@ -504,10 +487,6 @@ def bundle_module(module):
         sys.modules.pop(name, None)
         raise
     return module
-
-
-def transaction_module():
-    return bundle_module("gofr_transactions")
 
 
 def native_lock(path):

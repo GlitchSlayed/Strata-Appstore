@@ -16,12 +16,11 @@ Requires:       python3-gobject-base
 Requires:       appstream
 Requires:       PackageKit
 Requires:       PackageKit-glib
-Requires:       dnf5daemon-server
 Requires:       flatpak-libs
 
 %description
 A Fedora app store preview based on Ubuntu App Center using AppStream,
-PackageKit, DNF5 and Flatpak. Package changes require review. The bundled Flutter and
+PackageKit and Flatpak. Package changes require review. The bundled Flutter and
 dependency notices are installed alongside the application.
 
 %prep

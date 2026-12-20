@@ -137,9 +137,9 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(status["data"]["busy"])
 
 
-def fake_pk(*, locked=False, roles=32 | 512):
+def fake_pk(*, locked=False, roles=32 | 512, filters=4, backend="dnf5"):
     control = Mock()
-    control.props = NS(backend_name="dnf5", roles=roles, filters=4, locked=locked)
+    control.props = NS(backend_name=backend, roles=roles, filters=filters, locked=locked)
     client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates"])
     for method, version in ((client.get_packages, "46"), (client.get_updates, "47")):
         package = Mock()
@@ -147,13 +147,14 @@ def fake_pk(*, locked=False, roles=32 | 512):
         package.get_version.return_value = version
         package.get_arch.return_value = "x86_64"
         package.get_id.return_value = RPM.package_id
+        package.get_info.return_value = 1
         result = method.return_value
         result.get_package_array.return_value = [package]
         result.get_error_code.return_value = None
         result.get_exit_code.return_value = 1
     return NS(Control=NS(new=lambda:control), Client=NS(new=lambda:client),
               RoleEnum=NS(GET_PACKAGES=5, GET_UPDATES=9), FilterEnum=NS(INSTALLED=2),
-              ExitEnum=NS(SUCCESS=1))
+              ExitEnum=NS(SUCCESS=1), InfoEnum=NS(INSTALLED=1))
 
 
 class ProviderTests(unittest.TestCase):
@@ -179,6 +180,30 @@ class ProviderTests(unittest.TestCase):
         pk = fake_pk(roles=32)
         self.assertIn("does not report", gc.packagekit_inventory(pk, updates=True)[-1])
         pk.Client.new().get_updates.assert_not_called()
+
+    def test_dnf5_without_advertised_filters_still_uses_standard_api(self):
+        pk = fake_pk(filters=0)
+        self.assertEqual(gc.packagekit_inventory(pk)[1][RPM.package][0].get_version(), "46")
+        pk.Client.new().get_packages.assert_called_once()
+        unsupported = fake_pk(filters=0, backend="aptcc")
+        with self.assertRaisesRegex(RuntimeError, "installed filter"):
+            gc.packagekit_inventory(unsupported)
+        unsupported.Client.new().get_packages.assert_not_called()
+
+    def test_empty_or_noninstalled_packagekit_inventory_is_unknown(self):
+        for empty in (True, False):
+            pk = fake_pk(filters=0)
+            result = pk.Client.new().get_packages.return_value
+            if empty:
+                result.get_package_array.return_value = []
+            else:
+                result.get_package_array.return_value[0].get_info.return_value = 2
+            item = dataclasses.replace(RPM, installed=None)
+            rows, warning, _ = gc.system_sources(
+                listing=lambda: [item],
+                inventory=lambda **kwargs: gc.packagekit_inventory(pk, **kwargs))
+            self.assertIsNone(rows[0].installed)
+            self.assertIn("Installation state unknown", warning)
 
     def test_packagekit_failures_are_not_not_installed(self):
         pk = fake_pk()

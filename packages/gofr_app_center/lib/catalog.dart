@@ -39,7 +39,6 @@ class Catalog extends ChangeNotifier {
     return switch (backend?.toString().toLowerCase()) {
       'dnf' ||
       'dnf5' ||
-      'dnf5daemon' ||
       'libdnf' ||
       'libdnf5' ||
       'yum' ||
