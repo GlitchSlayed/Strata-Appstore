@@ -310,7 +310,6 @@ class Catalog extends ChangeNotifier {
         busy = false;
         checkingUpdates = false;
         refreshingRepositories = false;
-        if (updates) _lastUpdateRequest = null;
         notifyListeners();
       }
     } catch (err) {

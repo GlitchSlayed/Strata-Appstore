@@ -553,13 +553,15 @@ class Dnf5:
             if typ.casefold() != "package":
                 raise unavailable("The DNF5 goal included changes outside the selected RPM package.")
             action = action.casefold()
-            parsed.append((action, self.native.Package.from_goal(raw, installed=action in {"remove", "replaced"})))
-        names = tuple(sorted({package.name for _, package in parsed}))
+            package = self.native.Package.from_goal(raw, installed=action in {"remove", "replaced"})
+            size = raw.get("download_size")
+            parsed.append((action, package, size if type(size) is int and 0 <= size < 2**63 else None))
+        names = tuple(sorted({package.name for _, package, _ in parsed}))
         before = frozenset(self.installed_identity(r) for r in session.packages("installed", names=names))
         by_key = {}
         for row in before:
             by_key.setdefault((row[0], row[2]), set()).add(row)
-        for action, pkg in parsed:
+        for action, pkg, download_bytes in parsed:
             identity = self.installed_identity(pkg)
             if action == "replaced":
                 if identity not in before:
@@ -590,7 +592,7 @@ class Dnf5:
                 previous = prior.version if primary and prior is not None else ""
             operations.append(Change("update" if action == "upgrade" else action, pkg.get_id(),
                                      pkg.name, pkg.version, pkg.arch, pkg.origin, primary=primary,
-                                     previous_version=previous))
+                                     previous_version=previous, download_bytes=download_bytes))
         upgrade_keys = {(op.name, op.arch) for op in operations if op.action == "update"}
         if any((row[0], row[2]) not in upgrade_keys for row in replacing):
             raise unavailable("DNF5 proposed replacing a package outside the reviewed upgrades.")

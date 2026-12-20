@@ -755,10 +755,10 @@ def packagekit_identity(package):
 
 
 @contextlib.contextmanager
-def packagekit_read_deadline():
+def packagekit_read_deadline(seconds=20):
     from gi.repository import Gio
     cancel = Gio.Cancellable.new()
-    timer = threading.Timer(20, cancel.cancel)
+    timer = threading.Timer(seconds, cancel.cancel)
     timer.daemon = True
     timer.start()
     try:
@@ -872,7 +872,8 @@ def read_packagekit(pk=None, *, updates=False, repositories=False):
     if repositories:
         if refresh_capable:
             try:
-                with deadline() as cancel:
+                refresh_deadline = packagekit_read_deadline(120) if native else contextlib.nullcontext()
+                with refresh_deadline as cancel:
                     packagekit_result(pk, client.refresh_cache, False, cancel)
                 domains["repositories"] = ("complete", {}, "")
             except Exception as exc:
@@ -1151,21 +1152,6 @@ def rpm_backend(release=None):
     ancestors = release.get("ID_LIKE", "").lower().split()
     return ("dnf5daemon" if release.get("ID", "").lower() == "fedora" or "fedora" in ancestors
             else "packagekit")
-
-
-def rpm_reader(backend):
-    if backend != "dnf5daemon":
-        return packagekit_inventory
-
-    def dnf_read(*, updates=False):
-        from gi.repository import Gio, GLib
-        try:
-            native = native_dnf5()
-            return native.inventory(native.Daemon(Gio, GLib), updates=updates)
-        except Exception as exc:
-            raise InventoryUnavailable("The Fedora DNF5 daemon could not read RPMs: " + str(exc),
-                                       backend) from exc
-    return dnf_read
 
 
 def native_lock(path):
