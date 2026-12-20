@@ -2,7 +2,8 @@
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global __provides_exclude_from ^%{_libexecdir}/strata-appstore-preview/.*
-%global __requires_exclude ^libflutter_linux_gtk\\.so.*$
+# The private loader finds these exact bundled libraries through its RUNPATH.
+%global __requires_exclude ^lib(flutter_linux_gtk|gtk_plugin|handy_flutter|handy_window_plugin|screen_retriever_linux_plugin|window_manager_plugin|yaru_window_linux_plugin)\\.so.*$
 Name:           strata-appstore-preview
 Version:        0.1.0~dev3
 Release:        1%{?dist}
