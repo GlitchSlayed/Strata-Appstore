@@ -10,7 +10,7 @@ Release:        1%{?dist}
 Summary:        Strata Appstore developer preview
 License:        GPL-3.0-only AND LicenseRef-Bundled-ThirdParty
 URL:            https://github.com/GlitchSlayed/Strata-Appstore
-Source0:        Strata-Appstore-dev5-Linux-x86_64.tar.xz
+Source0:        strata-appstore-rpm-source.tar.xz
 ExclusiveArch:  x86_64
 Requires:       python3
 Requires:       python3-gobject-base
