@@ -222,7 +222,13 @@ class Catalog extends ChangeNotifier {
     }
     if (op == 'confirm_transaction') return response.future;
     return response.future.timeout(
-      Duration(seconds: op == 'plan_transaction' ? 45 : 12),
+      Duration(
+        seconds: switch (op) {
+          'plan_updates' => 120,
+          'plan_transaction' => 45,
+          _ => 12,
+        },
+      ),
       onTimeout: () {
         _requests.remove(id);
         throw TimeoutException('The local catalog did not respond.');

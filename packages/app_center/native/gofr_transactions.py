@@ -140,12 +140,17 @@ class Plan:
     note: str
     # Backend-only identity (e.g. canonical installation and remote URLs).
     binding: tuple = ()
+    additional: tuple[Selection, ...] = ()
+
+    @property
+    def selections(self):
+        return (self.selection, *self.additional)
 
     def __post_init__(self):
         if not self.changes or len(self.changes) > MAX_OPERATIONS:
             raise unavailable("There is no complete, bounded operation list to review.")
         targets = [c for c in self.changes if c.primary]
-        if len(targets) != 1 or targets[0].action != self.selection.action:
+        if len(targets) != len(self.selections) or any(c.action != self.selection.action for c in targets):
             raise changed()
         if len({c.target for c in self.changes}) != len(self.changes):
             raise unavailable("The backend repeated a package operation ambiguously.")
@@ -165,9 +170,34 @@ class Plan:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class BatchPlan:
+    plans: tuple[Plan, ...]
+    skipped: int
+    problems: tuple[str, ...]
+
+    def payload(self, ticket, seconds):
+        groups = [plan.payload() for plan in self.plans]
+        changes = [dict(change, provider=plan.selection.provider, scope=plan.selection.scope)
+                   for plan in self.plans for change in plan.payload()["changes"]]
+        sizes = [group["download_bytes"] for group in groups]
+        count = sum(change["primary"] for change in changes)
+        note = "Each package source applies and verifies its own reviewed changes."
+        if self.skipped:
+            note += f" {self.skipped} update entries could not be included."
+        if self.problems:
+            note += " " + " ".join(self.problems)
+        return {
+            "application": f"{count} app updates", "provider": "batch", "scope": "",
+            "action": "update", "backend": "", "changes": changes, "note": note,
+            "download_bytes": None if None in sizes else sum(sizes),
+            "executable": True, "ticket": ticket, "valid_seconds": seconds,
+        }
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class Approval:
     token: str
-    plan: Plan
+    plan: Plan | BatchPlan
     until: float
 
 
@@ -194,11 +224,51 @@ class Reviews:
         self.pending = Approval(token, plan, self.clock() + self.ttl)
         return plan.payload(token, self.ttl)
 
+    def stage_updates(self, selections, skipped):
+        self.invalidate()
+        groups = {}
+        for row in selections:
+            key = (row.provider, row.scope if row.provider == "flatpak" else "")
+            groups.setdefault(key, []).append(row)
+        if not groups:
+            raise unavailable("No eligible app updates. Check for updates before reviewing.")
+        plans, problems = [], []
+        try:
+            for (provider, scope), rows in sorted(groups.items(), key=lambda item: (
+                item[0][0] != "system", item[0][1]
+            )):
+                try:
+                    plan = self.adapters[provider].plan_updates(tuple(rows))
+                except Rejected as exc:
+                    skipped += len(rows)
+                    name = "DNF5" if provider == "system" else f"Flatpak ({scope})"
+                    problems.append(f"{name} · {exc}")
+                    continue
+                plans.append(plan)
+                if not plan.executable or plan.selections != tuple(rows):
+                    raise changed()
+            if not plans:
+                raise unavailable(" ".join(problems))
+            if sum(len(plan.changes) for plan in plans) > MAX_OPERATIONS:
+                raise unavailable("The reviewed update set is too large. Update apps individually.")
+        except BaseException:
+            for plan in plans:
+                self._discard(plan)
+            raise
+        token = secrets.token_urlsafe(24)
+        batch = BatchPlan(tuple(plans), skipped, tuple(problems))
+        self.pending = Approval(token, batch, self.clock() + self.ttl)
+        return batch.payload(token, self.ttl)
+
     def dismiss(self, token):
         if self._matches(token):
             self.invalidate()
 
     def _discard(self, plan):
+        if isinstance(plan, BatchPlan):
+            for group in plan.plans:
+                self._discard(group)
+            return
         release = getattr(self.adapters.get(plan.selection.provider), "discard", None)
         if release is not None:
             release(plan)
@@ -212,41 +282,55 @@ class Reviews:
         return bool(self.pending and isinstance(token, str) and TOKEN.fullmatch(token)
                     and secrets.compare_digest(token, self.pending.token))
 
-    def accept(self, token, lookup, progress, guard=lambda: None, *, on_dispatch=None):
+    def accept(self, token, lookup, progress, guard=lambda: None, *, on_dispatch=None, on_verified=None):
         if not self._matches(token):
             raise Rejected("confirmation", "No matching plan is awaiting confirmation.")
-        approval, self.pending = self.pending, None  # Consume before any native work.
-        plan = approval.plan
-        selected = plan.selection
+        approval, self.pending = self.pending, None
+        batch = isinstance(approval.plan, BatchPlan)
+        plans = approval.plan.plans if batch else (approval.plan,)
+        completed = 0
+
+        def check_deadline():
+            guard()
+            if self.clock() >= approval.until:
+                raise Rejected("expired", "This review expired while checking the plan.")
+
         try:
             if self.clock() >= approval.until:
                 raise Rejected("expired", "This review has expired. Prepare a fresh plan.")
-            try:
-                current = lookup(selected.app, selected.variant, selected.action)
-            except (ValueError, KeyError, Rejected) as exc:
-                raise changed() from exc
-            if current != selected:
-                raise changed()
-
-            def check_deadline():
-                guard()
-                if self.clock() >= approval.until:
-                    raise Rejected("expired", "This review expired while checking the plan.")
-
-            dispatched = False
-            def report(phase, amount):
-                nonlocal dispatched
-                if not dispatched and phase == "applying":
-                    check_deadline()
-                    if on_dispatch is not None:
-                        on_dispatch(plan)
-                    dispatched = True
-                progress(phase, amount)
-
-            self.adapters[selected.provider].apply(plan, report, check_deadline)
-            return {"status": "applied", "provider": selected.provider, "action": selected.action}
+            for plan in plans:
+                for selected in plan.selections:
+                    try:
+                        current = lookup(selected.app, selected.variant, selected.action)
+                    except (ValueError, KeyError, Rejected) as exc:
+                        raise changed() from exc
+                    if current != selected:
+                        raise changed()
+            for plan in plans:
+                dispatched = False
+                def report(phase, amount):
+                    nonlocal dispatched
+                    if not dispatched and phase == "applying":
+                        check_deadline()
+                        if on_dispatch is not None:
+                            on_dispatch(plan)
+                        dispatched = True
+                    if batch and amount is not None:
+                        amount = (100 * completed + amount) // len(plans)
+                    progress(phase, amount)
+                self.adapters[plan.selection.provider].apply(plan, report, check_deadline)
+                completed += 1
+                if on_verified is not None:
+                    on_verified(plan)
+            return {"status": "applied", "provider": "batch" if batch else plans[0].selection.provider,
+                    "action": plans[0].selection.action}
+        except Rejected as exc:
+            if batch and completed:
+                raise Rejected(exc.code, f"{completed} of {len(plans)} update groups were verified. {exc}",
+                               uncertain=exc.uncertain) from exc
+            raise
         finally:
-            self._discard(plan)
+            self._discard(approval.plan)
 
 
 @contextlib.contextmanager
@@ -532,15 +616,18 @@ class Dnf5:
             raise unavailable("No unique signed RPM package matched the reviewed application and source.")
         return rows.pop(), None if selection.action == "install" else previous
 
-    def _resolve(self, session, selection, target, prior, trusted):
+    def _resolve(self, session, selections, requested, trusted):
+        selection = selections[0]
+        targets = {target.get_id(): prior for target, prior in requested}
         verb = {"install": "install", "update": "upgrade", "remove": "remove"}[selection.action]
-        options = {"interactive": ("b", False)}
-        if verb != "remove":
-            options["repo_ids"] = ("as", [target.repo])
-        if verb == "install":
-            options.update(skip_unavailable=("b", False), skip_broken=("b", False))
         convert = session.daemon.options
-        session.call("rpm.Rpm", verb, "(asa{sv})", ([target.full_nevra], convert(options)), "()")
+        for target, _ in requested:
+            options = {"interactive": ("b", False)}
+            if verb != "remove":
+                options["repo_ids"] = ("as", [target.repo])
+            if verb == "install":
+                options.update(skip_unavailable=("b", False), skip_broken=("b", False))
+            session.call("rpm.Rpm", verb, "(asa{sv})", ([target.full_nevra], convert(options)), "()")
         records, result = session.call(
             "Goal", "resolve", "(a{sv})", (convert({"allow_erasing": ("b", False),
                                                    "interactive": ("b", False)}),),
@@ -570,7 +657,7 @@ class Dnf5:
                 outgoing.add(identity)
                 continue
             if action == "remove":
-                if selection.action != "remove" or pkg.get_id() != target.get_id():
+                if selection.action != "remove" or pkg.get_id() not in targets:
                     raise unavailable("DNF5 proposed removing another package. This removal is not eligible.")
                 outgoing.add(identity)
             elif action in {"install", "upgrade"}:
@@ -580,7 +667,8 @@ class Dnf5:
                 incoming.add(identity)
             else:
                 raise unavailable("The DNF5 solver returned an unsupported package action.")
-            primary = pkg.get_id() == target.get_id()
+            primary = pkg.get_id() in targets
+            prior = targets.get(pkg.get_id())
             old_rows = by_key.get((pkg.name, pkg.arch), set())
             if action == "upgrade":
                 if len(old_rows) != 1:
@@ -600,11 +688,20 @@ class Dnf5:
             raise changed()
         plan = Plan(selection, "DNF5 daemon", tuple(sorted(operations, key=lambda op:(not op.primary, op))),
                     True, "The exact DNF5 transaction is held until you confirm. Fedora’s authorization and signature checks apply.",
-                    (session.owner, session.path, target.get_id()))
+                    (session.owner, session.path, tuple(targets)), selections[1:])
         return DnfReview(session, plan, before, (before - outgoing) | incoming, names,
                          frozenset(row[3] for row in incoming))
 
     def plan(self, selection):
+        return self._plan((selection,))
+
+    def plan_updates(self, selections):
+        if not selections or any(row.action != "update" for row in selections):
+            raise changed()
+        return self._plan(selections)
+
+    def _plan(self, selections):
+        selection = selections[0]
         if self.held is not None:
             self.discard(self.held.plan)
         session = None
@@ -614,8 +711,8 @@ class Dnf5:
                                   metadata_only=selection.action != "remove",
                                   keep_dependencies=selection.action == "remove")
             trusted = session.checked_repositories() if selection.action != "remove" else frozenset()
-            target, prior = self._requested(session, selection, trusted)
-            self.held = self._resolve(session, selection, target, prior, trusted)
+            requested = tuple(self._requested(session, item, trusted) for item in selections)
+            self.held = self._resolve(session, selections, requested, trusted)
             return self.held.plan
         except Rejected:
             raise
@@ -730,9 +827,10 @@ class Flatpak:
             return latest
         return ""
 
-    def _resolved(self, tx, inst, path, selection, current, cancel):
+    def _resolved(self, tx, inst, path, selections, installed, cancel):
         api = self.api
-        key = _ref(selection.package)
+        selection = selections[0]
+        selected = {_ref(item.package): item for item in selections}
         result, remote_bindings, native_order = [], {}, []
         for op in _limited_jobs(tx.get_operations()):
             if op.get_is_skipped():
@@ -744,7 +842,9 @@ class Flatpak:
             }.get(op.get_operation_type())
             ref = op.get_ref()
             kind, name, arch, branch = _ref(ref)
-            primary = key == (kind, name, arch, branch)
+            requested = selected.get((kind, name, arch, branch))
+            primary = requested is not None
+            current = installed.get(ref, "")
             origin = op.get_remote() or ""
             if verb is None or (not primary and (kind != "runtime" or verb == "remove")):
                 raise unavailable("The Flatpak plan would change an unrelated app or remove a runtime.")
@@ -757,7 +857,7 @@ class Flatpak:
                 if op.get_requires_authentication():
                     raise Rejected("trust", "This Flatpak needs remote authentication, which this preview does not handle.")
                 version = _commit(op.get_commit())
-                if primary and origin != selection.origin:
+                if primary and origin != requested.origin:
                     raise changed()
                 remote_bindings[origin] = self._signed_remote(inst, origin, cancel)
             size = op.get_download_size() if verb != "remove" else 0
@@ -768,15 +868,18 @@ class Flatpak:
                 if selection.action == "remove"
                 else "Flatpak rechecks the same list of refs, commits and sources before deploying.")
         return Plan(selection, "libflatpak", tuple(sorted(result, key=lambda op: (not op.primary, op))), True,
-                    note, (path, current, tuple(sorted(remote_bindings.items())), tuple(native_order)))
+                    note, (path, tuple(installed.items()), tuple(sorted(remote_bindings.items())),
+                           tuple(native_order)), selections[1:])
 
-    def _configure(self, inst, selection, cancel, preview):
+    def _configure(self, inst, selections, cancel, preview):
         api = self.api
-        kind, name, arch, _ = _ref(selection.package)
-        if kind != "app":
-            raise unavailable("Only desktop-app refs can be selected for a transaction.")
-        if arch != api.get_default_arch():
-            raise unavailable("Only the host's native Flatpak architecture is enabled.")
+        selection = selections[0]
+        for item in selections:
+            kind, _, arch, _ = _ref(item.package)
+            if kind != "app":
+                raise unavailable("Only desktop-app refs can be selected for a transaction.")
+            if arch != api.get_default_arch():
+                raise unavailable("Only the host's native Flatpak architecture is enabled.")
         tx = api.Transaction.new_for_installation(inst, cancel)
         tx.set_no_interaction(True)
         tx.set_disable_prune(True)
@@ -797,7 +900,7 @@ class Flatpak:
         else:
             # Do not pass an explicit old commit, which would authorize a
             # downgrade. The native ready gate will compare the actual commit.
-            added = tx.add_update(selection.package, None, None)
+            added = all(tx.add_update(item.package, None, None) for item in selections)
         if not added:
             raise unavailable("Flatpak could not queue that exact app ref.")
         # Set this after enqueueing: libflatpak otherwise ignores
@@ -806,12 +909,15 @@ class Flatpak:
         tx.set_no_deploy(preview)
         return tx
 
-    def _run(self, selection, cancel, approved=None, progress=None, check_deadline=None):
-        inst, path = self._installation(selection.scope, cancel)
-        current = self._installed(inst, selection, cancel)
-        if selection.action != "remove":
-            self._signed_remote(inst, selection.origin, cancel)
-        tx = self._configure(inst, selection, cancel, approved is None)
+    def _run(self, selections, cancel, approved=None, progress=None, check_deadline=None):
+        inst, path = self._installation(selections[0].scope, cancel)
+        def read_installed():
+            return {item.package: self._installed(inst, item, cancel) for item in selections}
+        current = read_installed()
+        for item in selections:
+            if item.action != "remove":
+                self._signed_remote(inst, item.origin, cancel)
+        tx = self._configure(inst, selections, cancel, approved is None)
         captured = problem = None
         before_authorized = False
         allowed = False
@@ -825,12 +931,12 @@ class Flatpak:
                 # This callback is inside the transaction that could deploy.
                 # A different operation, commit, source, architecture or
                 # installation cancels before the deploy phase.
-                captured = self._resolved(native, inst, path, selection, current, cancel)
+                captured = self._resolved(native, inst, path, selections, current, cancel)
                 if approved is None:
                     return False
                 if captured != approved:
                     raise changed()
-                if self._installed(inst, selection, cancel) != current:
+                if read_installed() != current:
                     raise changed()
                 check_deadline()
                 if not final:
@@ -930,9 +1036,19 @@ class Flatpak:
         return hasattr(problem, "matches") and problem.matches(self.api.Error.quark(), self.api.Error.ABORTED)
 
     def plan(self, selection):
+        return self._plan((selection,))
+
+    def plan_updates(self, selections):
+        if not selections or any(
+            row.action != "update" or row.scope != selections[0].scope for row in selections
+        ):
+            raise changed()
+        return self._plan(selections)
+
+    def _plan(self, selections):
         try:
             with deadline(self.gio) as cancel:
-                return self._run(selection, cancel)
+                return self._run(selections, cancel)
         except Rejected:
             raise
         except Exception as exc:
@@ -945,7 +1061,7 @@ class Flatpak:
         # The user has approved one exact plan. Do not time out midway through
         # a real deployment. Its native status is authoritative.
         try:
-            self._run(approved.selection, None, approved, progress, check_deadline)
+            self._run(approved.selections, None, approved, progress, check_deadline)
         except Rejected:
             raise
         except Exception as exc:

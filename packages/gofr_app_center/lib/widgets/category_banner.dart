@@ -2,6 +2,7 @@
 import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/store/catalog_page.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
 
 class CategoryBanner extends StatelessWidget {
   const CategoryBanner({
@@ -21,8 +22,10 @@ class CategoryBanner extends StatelessWidget {
     final colors = theme.colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: colors.surfaceContainer,
-        border: Border.all(color: colors.outlineVariant),
+        color: theme.storeSurface,
+        border: MediaQuery.highContrastOf(context)
+            ? Border.all(color: colors.outline)
+            : null,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
@@ -47,7 +50,7 @@ class CategoryBanner extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                OutlinedButton(
+                FilledButton.tonal(
                   onPressed: onBrowse,
                   child: const Text('Explore graphics'),
                 ),

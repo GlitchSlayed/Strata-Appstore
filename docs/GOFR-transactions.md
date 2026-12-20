@@ -25,6 +25,15 @@ GOFR does not request privileges when reviewing or invoke sudo. Explicit confirm
 
 ## Update checks and recovery
 
+**Update All** reviews eligible app updates across sources with a complete
+check, regardless of search or source filters. It groups exact RPM updates
+into one DNF5 goal and groups Flatpak apps by installation. The review
+lists the operations that can be applied and explains skipped groups.
+Each group applies and verifies separately. A failure stops the remaining
+groups, and verified groups remain applied. Other system packages and
+standalone Flatpak runtime updates remain informational.
+
+
 **Check for updates** reads the existing package metadata. **Refresh repositories**
 asks the system provider to load repository metadata according to its update
 policy, then checks candidates. The Sources page shows the last successful
@@ -45,7 +54,7 @@ Automated tests, requiring no host package mutation:
 /usr/bin/python3 -m unittest discover -v -s packages/app_center/test_native
 cd packages/gofr_app_center
 flutter test
-GOFR_TEST_THEME=adwaita-blue flutter test
+GOFR_TEST_THEME=adwaita-teal flutter test
 ```
 
 Fake-service tests verify that default startup does not plan or apply, that explicit read-only startup disables all package operations, and that unknown, stale and replayed reviews are refused. They also check constant source and architecture, permission failures, declines, partial completion, inventory checks, and no refresh overlap with a native operation. Widget tests use only sample fixtures and simulate window-close protection before a commit. Do not substitute synthetic successes for actual package integration evidence. The Fedora 45 release-image VM resolved one exact GNOME Calculator removal through its stock DNF5 daemon and discarded it; the before/after inventory matched all 1,974 RPMs. The installed Fedora 45 daemon reported 2,684 installed packages and 31 cached update candidates in a separate read-only check. These are native discovery and review results, not proof of an authorized apply.

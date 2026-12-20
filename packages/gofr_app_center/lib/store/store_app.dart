@@ -17,7 +17,7 @@ class StoreApp extends StatefulWidget {
   const StoreApp({
     required this.catalog,
     required this.profile,
-    this.themeData = const YaruThemeData(),
+    this.themeData = const YaruThemeData(variant: YaruVariant.adwaitaBlue),
     this.initialQuery = '',
     this.initialIndex = 0,
     super.key,

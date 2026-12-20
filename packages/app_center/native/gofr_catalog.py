@@ -1136,7 +1136,7 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
     return ProviderRead(list(result.values()), "; ".join(problems), "libflatpak", check)
 
 
-TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
+TRANSACTION_REQUESTS = frozenset({"plan_transaction", "plan_updates", "confirm_transaction", "dismiss_transaction"})
 
 
 @functools.lru_cache(maxsize=2)
@@ -1239,6 +1239,39 @@ class Bridge:
     def _select(self, db, app, variant, action):
         return self.tx_api.Selection.from_snapshot(app, variant, action, db.details(app))
 
+    def _update_selections(self, db):
+        states = {row["provider"]: row["update_state"] for row in db.status()}
+        candidates = {}
+        skipped = 0
+        for row in db.db.execute(
+            "SELECT app, variant, details FROM sources WHERE upgradable=1 ORDER BY app, variant"
+        ):
+            item = json.loads(row["details"])
+            provider = item["provider"]
+            adapter = self.reviews.adapters.get(provider)
+            if (getattr(adapter, "plan_updates", None) is None
+                    or states.get(provider) != "complete"
+                    or provider == "system" and not item.get("update_package_id")):
+                skipped += 1
+                continue
+            try:
+                selected = self.tx_api.Selection.from_snapshot(
+                    row["app"], row["variant"], "update", [dict(item, variant=row["variant"])]
+                )
+            except self.tx_api.Rejected:
+                skipped += 1
+                continue
+            identity = (provider, selected.scope, selected.package)
+            exact = (selected.package_id, selected.update_package_id, selected.commit)
+            if provider == "flatpak":
+                exact += (selected.origin,)
+            if identity in candidates and candidates[identity][0] != exact:
+                raise self.tx_api.changed()
+            candidates.setdefault(identity, (exact, selected))
+            if len(candidates) > self.tx_api.MAX_OPERATIONS:
+                raise self.tx_api.unavailable("The update set is too large. Update apps individually.")
+        return tuple(item[1] for item in candidates.values()), skipped
+
     def transaction(self, message):
         ident, op = message["id"], message["op"]
         if self.reviews is None:
@@ -1254,12 +1287,12 @@ class Bridge:
                 self.reviews.dismiss(message.get("ticket"))
                 self.send({"id": ident, "data": {"dismissed": True}})
                 return
-            if op == "plan_transaction":
+            if op in {"plan_transaction", "plan_updates"}:
                 # A new intent invalidates earlier tickets even if it fails.
                 self.reviews.invalidate()
                 try:
-                    value = self._select(self.catalog, message.get("app"), message.get("variant"),
-                                         message.get("action"))
+                    value = (self._select(self.catalog, message.get("app"), message.get("variant"),
+                                          message.get("action")) if op == "plan_transaction" else None)
                 except self.tx_api.Rejected as exc:
                     self.send({"id": ident, "error": str(exc), "error_code": exc.code})
                     return
@@ -1277,6 +1310,7 @@ class Bridge:
     def _run_transaction(self, ident, op, value):
         commit = op == "confirm_transaction"
         refresh = False
+        check_updates = False
         applying = False
         progress_state = None
         lease = None
@@ -1285,16 +1319,29 @@ class Bridge:
 
         def journal(plan):
             nonlocal receipt, receipt_provider
-            receipt_provider = plan.selection.provider
-            receipt = {
-                "application": plan.selection.label, "scope": plan.selection.scope,
-                "backend": plan.backend, "action": plan.selection.action,
+            provider = plan.selection.provider
+            data = {
+                "application": plan.selection.label if len(plan.selections) == 1
+                               else f"{len(plan.selections)} app updates",
+                "scope": plan.selection.scope, "backend": plan.backend, "action": plan.selection.action,
                 "changes": [change.payload() for change in plan.changes],
             }
-            if receipt_provider == "flatpak" and plan.binding:
-                receipt["installation"] = plan.binding[0]
+            if provider == "flatpak" and plan.binding:
+                data["installation"] = plan.binding[0]
             with contextlib.closing(Catalog(self.path)) as db:
-                db.save_receipt(receipt_provider, "submitted", receipt)
+                db.save_receipt(provider, "submitted", data)
+            receipt, receipt_provider = data, provider
+
+        def finish_receipt(state, message=""):
+            nonlocal receipt, receipt_provider
+            if receipt is not None:
+                try:
+                    with contextlib.closing(Catalog(self.path)) as db:
+                        db.save_receipt(receipt_provider, state, receipt | {"message": message})
+                except (OSError, sqlite3.Error):
+                    # The durable submitted record still exposes the interruption.
+                    pass
+                receipt, receipt_provider = None, None
 
         def check_client():
             if not self.alive.is_set():
@@ -1323,30 +1370,26 @@ class Bridge:
                 with contextlib.closing(Catalog(self.path)) as db:
                     result = self.reviews.accept(
                         value, lambda *args: self._select(db, *args), progress, check_client,
-                        on_dispatch=journal)
-                refresh = result["provider"]
+                        on_dispatch=journal, on_verified=lambda _: finish_receipt("verified"))
+                check_updates = result["provider"] == "batch"
+                refresh = True if check_updates else result["provider"]
+            elif op == "plan_updates":
+                with contextlib.closing(Catalog(self.path)) as db:
+                    result = self.reviews.stage_updates(*self._update_selections(db))
             else:
                 result = self.reviews.stage(value)
             response = {"id": ident, "data": result}
         except self.tx_api.Rejected as exc:
             refresh = True if exc.uncertain or applying else refresh
             response = {"id": ident, "error": str(exc), "error_code": exc.code,
-                        "uncertain": exc.uncertain or applying}
+                        "uncertain": exc.uncertain or receipt is not None}
         except Exception:
             response = {"id": ident, "error": "The local package service could not finish.",
-                        "error_code": "backend-error", "uncertain": applying}
+                        "error_code": "backend-error", "uncertain": receipt is not None}
             refresh = applying
         finally:
-            if receipt is not None and applying:
-                try:
-                    outcome = "verified" if "data" in response else "uncertain"
-                    with contextlib.closing(Catalog(self.path)) as db:
-                        db.save_receipt(receipt_provider, outcome, receipt | {
-                            "message": response.get("error", ""),
-                        })
-                except (OSError, sqlite3.Error):
-                    # The durable submitted record still exposes the interruption.
-                    pass
+            if receipt is not None:
+                finish_receipt("uncertain", response.get("error", ""))
             with self.lock:
                 if lease is not None:
                     os.close(lease)
@@ -1354,7 +1397,7 @@ class Bridge:
                 self.send({"event": "transaction", "phase": "idle", "percentage": None})
                 self.send(response)
         if refresh and self.alive.is_set():
-            self.refresh(only=refresh if isinstance(refresh, str) else None)
+            self.refresh(updates=check_updates, only=refresh if isinstance(refresh, str) else None)
 
     def close(self):
         self.alive.clear()

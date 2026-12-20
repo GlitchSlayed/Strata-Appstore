@@ -1,7 +1,14 @@
-// Unmodified StoreAppThemeX from Ubuntu App Center.
+// Adapted from Ubuntu App Center's StoreAppThemeX.
 import 'package:material_ui/material_ui.dart';
 
 extension StoreAppThemeX on ThemeData {
+  Color get storeSurface => Color.alphaBlend(
+    colorScheme.onSurface.withValues(
+      alpha: brightness == Brightness.dark ? .075 : .045,
+    ),
+    scaffoldBackgroundColor,
+  );
+
   ThemeData customize({required Locale locale, bool highContrast = false}) {
     final cjkFallback = _cjkFallbackFor(locale);
     TextStyle? withFallback(TextStyle? style) =>
@@ -27,6 +34,9 @@ extension StoreAppThemeX on ThemeData {
           );
 
     final base = copyWith(
+      hintColor: highContrast
+          ? colorScheme.onSurface
+          : colorScheme.onSurfaceVariant,
       textTheme: textTheme.apply(fontFamilyFallback: cjkFallback),
       primaryTextTheme: primaryTextTheme.apply(fontFamilyFallback: cjkFallback),
 
@@ -76,9 +86,7 @@ extension StoreAppThemeX on ThemeData {
       ),
     );
 
-    final highContrastTheme = base.copyWith(hintColor: colorScheme.onSurface);
-
-    return highContrast ? highContrastTheme : base;
+    return base;
   }
 }
 

@@ -183,6 +183,32 @@ class DnfReviewTests(unittest.TestCase):
         with self.assertRaises(tx.Rejected):
             reviews.accept(state["ticket"], lambda *_: chosen, lambda *_:None)
 
+    def test_update_all_reviews_two_exact_packages_in_one_held_session(self):
+        old_other = package("viewer", installed=True)
+        new_other = package("viewer", version="2-1.fc45", repo="updates")
+        rows = (selection("update"), dataclasses.replace(
+            selection("update"), app="io.test.Viewer", variant="b" * 64,
+            package="viewer", package_id=old_other.get_id(), update=new_other.version,
+            update_package_id=new_other.get_id(),
+        ))
+        daemon = Daemon(
+            installed=(OLD, old_other), candidates=(NEW, new_other),
+            solver=(goal("Upgrade", NEW), goal("Replaced", OLD),
+                    goal("Upgrade", new_other), goal("Replaced", old_other)),
+            after=(package(version=NEW.version, repo=NEW.repo, installed=True),
+                   package("viewer", version=new_other.version, repo=new_other.repo, installed=True)),
+        )
+        reviews = tx.Reviews({"system": backend(daemon)})
+        plan = reviews.stage_updates(rows, 0)
+        self.assertEqual({r["target"] for r in plan["changes"] if r["primary"]},
+                         {NEW.get_id(), new_other.get_id()})
+        self.assertFalse(any(e[1] == "do_transaction" for e in daemon.events))
+        lookup = {r.app: r for r in rows}
+        result = reviews.accept(plan["ticket"], lambda app, *_: lookup[app], lambda *_: None)
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(sum(e[1] == "do_transaction" for e in daemon.events), 1)
+        self.assertTrue(all(session.closed for session in daemon.sessions))
+
     def test_update_replaces_exact_old_nevra_and_preserves_other_arch(self):
         other = package(arch="i686", installed=True)
         updated = package(version=NEW.version, repo=NEW.repo, installed=True)
