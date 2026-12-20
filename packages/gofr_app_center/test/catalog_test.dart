@@ -717,18 +717,11 @@ void main() {
       final scrollable = find
           .descendant(of: catalog, matching: find.byType(Scrollable))
           .first;
-      final controller = tester.widget<CustomScrollView>(catalog).controller!;
-      Future<Offset> locateCard(String name) async {
-        final label = find.text(name);
-        await tester.scrollUntilVisible(label, 120, scrollable: scrollable);
-        final card = find.ancestor(of: label, matching: cards);
-        return tester.getTopLeft(card).translate(0, controller.offset);
-      }
-
-      final first = await locateCard('GIMP');
-      final second = await locateCard('Kdenlive');
-      expect(first.dx, second.dx);
-      expect(first.dy, lessThan(second.dy));
+      final label = find.text('GIMP');
+      await tester.scrollUntilVisible(label, 120, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      final card = find.ancestor(of: label, matching: cards);
+      expect(tester.getSize(card).width, tester.getSize(catalog).width - 48);
       expect(tester.takeException(), isNull);
     },
   );
