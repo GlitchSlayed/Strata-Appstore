@@ -5,7 +5,7 @@ Strata Appstore offers supported package actions on a normal launch. It never in
 ## Exact review and confirmation
 
 1. A normal launch enables the private catalog helper to ask the selected native provider for a plan when you click a review action. Startup does not invoke an installer or request authorization. A root launch, an explicit `--read-only`, or a missing native provider disables the relevant operations.
-2. In an app's details, choose a source and **Review install**, **Review update**, or **Review removal**. Preparation may update provider metadata and run a native dry run; it does not apply package changes. The displayed plan names the destination and backend, the selected package or Flatpak ref, source, architecture and available version or commit. Dependencies and removals appear individually. Flatpak download counts are provider-reported upper bounds when available; absent sizes remain unknown.
+2. In an app's details, choose a source and **Review install**, **Review update**, or **Review removal**. Preparation uses cached RPM repository metadata and may run a native dry run; it does not apply package changes. The displayed plan names the destination and backend, the selected package or Flatpak ref, source, architecture and available version or commit. Dependencies and removals appear individually. Flatpak download counts are provider-reported upper bounds when available; absent sizes remain unknown.
 3. Only an executable plan has an **Apply reviewed changes** button. Cancel, a source choice change, an index refresh, expired approval or restarting the app requires a fresh review. The UI hands the helper a random, one-use token for one plan, expiring after 90 seconds. It never supplies package arguments for execution. No background apply, upgrade-all, native-manager retry, forced removal or package-management subprocess exists.
 4. The helper serializes native package work and provider refresh among GOFR instances sharing that cache. Cached search remains available. At apply, it retrieves the selected app from the current catalog, resolves the exact plan again and checks freshness. A plan that differs does not automatically proceed. Only the native backend can apply, and it verifies the reviewed items against installed inventory afterward. A disconnect or a failure after dispatch can leave partial changes. The UI never retries automatically or calls an uncertain result a success; check Installed or the native manager before retrying.
 
@@ -17,11 +17,25 @@ Strata Appstore offers supported package actions on a normal launch. It never in
 | Flatpak through libflatpak | Single app in one existing user or system installation; exact app ref and runtime plan | Install, update or remove if a supported native plan confirms. Additive runtime dependencies may appear explicitly. No new remote, remote login, rebase, removal of unrelated runtimes, or app data cleanup. |
 | Fedora OCI Flatpak remotes, local/unsigned Flatpak sources, other PackageKit backends, external/local RPMs | Catalog data can still be browsed where available | Not enabled. An unsupported source is not relabeled as "trusted" or silently switched. |
 
-On Fedora-family systems, DNF5 reads from its own system-bus service, not a CLI process. A review queues an exact NEVRA and resolves it without allowing erasures to fix dependencies. The helper holds the result only in the originating daemon-owner and session pair. It checks the affected installed packages and verifies that all inbound repositories still require signature verification before submitting that **same** resolved goal. A removal is rejected if the plan removes another package; automatic unused-dependency removal is off for this operation. No new keys, local/unsigned RPMs, offline jobs, upgrades-all, or expanded removals are accepted. PackageKit stays a separate provider on non-Fedora distributions with its narrower existing capability checks.
+On Fedora-family systems, DNF5 reads from its own system-bus service, not a CLI process. A review queues an exact NEVRA and resolves it without allowing erasures to fix dependencies. The helper holds the result only in the originating daemon-owner and session pair. It checks the affected installed packages and verifies that all inbound repositories still require signature verification before submitting that **same** resolved goal. A removal is rejected if the plan removes another package; automatic unused-dependency removal is off for this operation. No new keys, local/unsigned RPMs, offline jobs, upgrades-all, or expanded removals are accepted. PackageKit provides installed inventory, update discovery, and metadata refresh on non-Fedora distributions.
 
 The Flatpak adapter uses libflatpak's ready-pre-auth and ready signals. A review configures no deploy and stops before deployment. Apply permits the **same native transaction** to pass its final ready gate only when the ordered operations, source configuration, selected installation, refs and commits match the reviewed plan. It checks configured static signed HTTPS remotes for inbound refs and refuses new remote or authentication requests. The Fedora OCI registry has different verification semantics; it remains outside this supported apply policy. Disabled or changed remotes are not substituted. Installed system runtimes can satisfy dependencies without a cross-installation apply. Flatpak can have multiple operations even for one app; an error after the first dispatch may be partial, not atomic rollback.
 
 GOFR does not request privileges when reviewing or invoke sudo. Explicit confirmation is the first point that a DNF5 operation may request normal system Polkit authorization. Flatpak uses its existing noninteractive helper policy and fails if the requested scope requires unsupported authorization. Explicit `--read-only` skips loading the native transaction module.
+
+## Update checks and recovery
+
+**Check for updates** reads the existing package metadata. **Refresh repositories**
+asks the system provider to load repository metadata according to its update
+policy, then checks candidates. The Sources page shows the last successful
+AppStream, inventory, update, and repository checks independently. Updates
+lists exact candidates without an actionable app under **Other system packages**.
+
+The helper records the latest dispatched operation per provider in the
+private catalog database and records verification when it completes. If an
+operation was interrupted, use **Recheck installed state** to compare current
+versions or Flatpak commits with the reviewed targets. A matching recheck
+describes current state. Any later package change starts from a fresh review.
 
 ## Test and validation checklist
 

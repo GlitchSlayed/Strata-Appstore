@@ -290,6 +290,8 @@ class _TransactionReviewState extends State<TransactionReview> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(switch (widget.catalog.transactionPhase) {
+                                'downloading' =>
+                                  'Downloading the reviewed packages…',
                                 'applying' => 'Applying the reviewed change…',
                                 'verifying' => 'Verifying installed versions…',
                                 _ => 'Rechecking the approved plan…',

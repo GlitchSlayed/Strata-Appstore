@@ -104,11 +104,13 @@ class Daemon:
             raise ValueError("DNF5 daemon has no verified D-Bus owner")
         return value
 
-    def open(self, *, available=False, cache_only=True, keep_dependencies=False):
+    def open(self, *, available=False, cache_only=True, keep_dependencies=False, metadata_only=False):
         owner = self.owner()
         options = {"load_system_repo": ("b", True), "load_available_repos": ("b", available)}
         config = {}
-        if cache_only:
+        if metadata_only:
+            config["cacheonly"] = "metadata"
+        elif cache_only:
             config["cacheonly"] = "all"
         if keep_dependencies:
             config["clean_requirements_on_remove"] = "false"
@@ -163,6 +165,61 @@ class Session:
                           "(aa{sv})", timeout=35000 if scope != "installed" else 15000)
         return tuple(Package.parse(item) for item in rows)
 
+    def run_goal(self, options, progress):
+        """Listen on the same connection, owner and session as the held goal."""
+        daemon = self.daemon
+        glib, gio = daemon.glib, daemon.gio
+        context = glib.MainContext.new()
+        loop = glib.MainLoop.new(context, False)
+        subscriptions = []
+        errors = []
+        applying = False
+
+        def changed(_bus, sender, path, iface, signal, parameters):
+            nonlocal applying
+            if sender != self.owner or path != self.path:
+                return
+            values = parameters.unpack()
+            if not values or values[0] != self.path:
+                return
+            if iface == BUS + ".Base" and signal == "download_progress" and not applying:
+                progress("downloading", None)
+            elif iface == BUS + ".rpm.Rpm" and signal == "transaction_before_begin":
+                applying = True
+                progress("applying", None)
+            elif iface == BUS + ".rpm.Rpm" and signal == "transaction_elem_progress" and len(values) == 4:
+                applying = True
+                done, total = values[2:]
+                if type(done) is int and type(total) is int and 0 <= done <= total and total:
+                    progress("applying", done * 100 // total)
+
+        def finished(bus, result, *_):
+            try:
+                bus.call_finish(result)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                loop.quit()
+
+        context.push_thread_default()
+        try:
+            for iface in (BUS + ".Base", BUS + ".rpm.Rpm"):
+                subscriptions.append(daemon.bus.signal_subscribe(
+                    self.owner, iface, None, self.path, None,
+                    gio.DBusSignalFlags.NONE, changed))
+            daemon.bus.call(
+                self.owner, self.path, BUS + ".Goal", "do_transaction",
+                glib.Variant("(a{sv})", (options,)), glib.VariantType.new("()"),
+                gio.DBusCallFlags.NO_AUTO_START | gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+                600000, None, finished, None)
+            loop.run()
+        finally:
+            for subscription in subscriptions:
+                daemon.bus.signal_unsubscribe(subscription)
+            context.pop_thread_default()
+        if errors:
+            raise errors[0]
+
     def checked_repositories(self):
         pairs = {"repo_attrs": ("as", ["id", "pkg_gpgcheck"]),
                  "enable_disable": ("s", "enabled"), "interactive": ("b", False)}
@@ -197,3 +254,39 @@ def inventory(daemon, *, updates=False):
         except Exception as exc:
             warning = "DNF5 updates unavailable: " + str(exc)
     return BACKEND, installed, available, warning
+
+
+def read_system(daemon, *, updates=False, repositories=False):
+    domains = {"repository_capability": ("complete", True, "")}
+    try:
+        with daemon.session() as session:
+            installed = session.packages("installed")
+        if not installed or not all(row.installed for row in installed):
+            raise RuntimeError("DNF5 did not return the installed RPM inventory.")
+        domains["inventory"] = ("complete", {"backend": BACKEND,
+                                             "ids": sorted({r.get_id() for r in installed})}, "")
+    except Exception as exc:
+        domains["inventory"] = ("unavailable", None, "DNF5 inventory: " + str(exc))
+    if repositories:
+        try:
+            with daemon.session(available=True, cache_only=False) as session:
+                loaded, = session.call("Base", "read_all_repos", "()", (), "(b)", timeout=60000)
+                if not loaded:
+                    raise RuntimeError("DNF5 could not load repository metadata.")
+            domains["repositories"] = ("complete", {}, "")
+        except Exception as exc:
+            domains["repositories"] = ("unavailable", None, "Repository refresh: " + str(exc))
+    if updates:
+        try:
+            with daemon.session(available=True) as session:
+                loaded, = session.call("Base", "read_all_repos", "()", (), "(b)", timeout=35000)
+                if not loaded:
+                    raise RuntimeError("Repository metadata is unavailable. Refresh repositories to try again.")
+                candidates = session.packages("upgrades", limit_latest=True)
+                checked_repos = session.checked_repositories()
+            if any(row.installed for row in candidates):
+                raise ValueError("DNF5 update rows unexpectedly include installed packages.")
+            domains["updates"] = ("complete", ([row.get_id() for row in candidates], checked_repos), "")
+        except Exception as exc:
+            domains["updates"] = ("unavailable", None, "DNF5 update check: " + str(exc))
+    return {"backend": BACKEND, "domains": domains}

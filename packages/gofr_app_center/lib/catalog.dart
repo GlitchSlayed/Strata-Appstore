@@ -25,6 +25,7 @@ class Catalog extends ChangeNotifier {
   Set<String> transactionProviders = const {};
   String? transactionWarning;
   String rpmBackend = 'packagekit';
+  bool systemBrowseOnly = false;
 
   String get rpmBackendName =>
       rpmBackend == 'dnf5daemon' ? 'DNF5 daemon' : 'PackageKit';
@@ -82,6 +83,17 @@ class Catalog extends ChangeNotifier {
   bool ready = false;
   bool busy = false;
   bool checkingUpdates = false;
+  bool refreshingRepositories = false;
+  List<RecordMap> receipts = [];
+  bool get canRefreshRepositories {
+    final system = sources
+        .where((row) => row['provider'] == 'system')
+        .firstOrNull;
+    final health = system?['health'] as RecordMap?;
+    return (health?['repository_capability'] as RecordMap?)?['state'] !=
+        'unsupported';
+  }
+
   DateTime? _lastUpdateRequest;
   String? error;
   List<RecordMap> sources = [];
@@ -141,7 +153,9 @@ class Catalog extends ChangeNotifier {
       ready = true;
       profile?.mark('catalog-ready');
       sources = (event['sources'] as List).cast<RecordMap>();
+      receipts = (event['receipts'] as List? ?? const []).cast<RecordMap>();
       rpmBackend = event['rpm_backend'] as String? ?? 'packagekit';
+      systemBrowseOnly = rpmBackend == 'packagekit';
       transactionProviders =
           (event['transaction_providers'] as List? ?? const [])
               .cast<String>()
@@ -160,6 +174,7 @@ class Catalog extends ChangeNotifier {
     } else if (event['event'] == 'transaction') {
       transactionPhase = event['phase'] as String;
       transactionPercentage = event['percentage'] as int?;
+      if (transactionPhase == 'idle') unawaited(_loadStatus());
       notifyListeners();
     } else if (event['event'] == 'refresh') {
       busy = event['busy'] as bool;
@@ -246,7 +261,11 @@ class Catalog extends ChangeNotifier {
       if (_closed) return;
       sources = (result['sources'] as List).cast<RecordMap>();
       busy = result['busy'] as bool;
-      if (!busy) checkingUpdates = false;
+      receipts = (result['receipts'] as List? ?? const []).cast<RecordMap>();
+      if (!busy) {
+        checkingUpdates = false;
+        refreshingRepositories = false;
+      }
       notifyListeners();
     } catch (err) {
       _fail(err.toString());
@@ -262,20 +281,35 @@ class Catalog extends ChangeNotifier {
     await refresh(updates: true);
   }
 
-  Future<void> refresh({bool updates = false, Set<String>? only}) async {
+  Future<void> refresh({bool updates = false, Set<String>? only}) =>
+      _startRefresh('refresh', {
+        'updates': updates,
+        if (only != null) 'only': only.toList(growable: false),
+      }, updates: updates);
+
+  Future<void> refreshRepositories() =>
+      _startRefresh('refresh_repositories', const {}, updates: true);
+
+  Future<void> recheckOperation(String provider) =>
+      _startRefresh('recheck_operation', {'provider': provider});
+
+  Future<void> _startRefresh(
+    String operation,
+    RecordMap arguments, {
+    bool updates = false,
+  }) async {
     if (!ready || busy || transactionBusy || _closed) return;
     if (updates) _lastUpdateRequest = DateTime.now();
     checkingUpdates = updates;
+    refreshingRepositories = operation == 'refresh_repositories';
     busy = true;
     notifyListeners();
     try {
-      final response = await send('refresh', {
-        'updates': updates,
-        if (only != null) 'only': only.toList(growable: false),
-      });
+      final response = await send(operation, arguments);
       if (!_closed && response['started'] == false) {
         busy = false;
         checkingUpdates = false;
+        refreshingRepositories = false;
         notifyListeners();
       }
     } catch (err) {
@@ -288,6 +322,7 @@ class Catalog extends ChangeNotifier {
     ready = false;
     busy = false;
     checkingUpdates = false;
+    refreshingRepositories = false;
     error = reason;
     for (final response in _requests.values) {
       response.completeError(

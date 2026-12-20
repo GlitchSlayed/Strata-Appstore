@@ -2,6 +2,7 @@
 """No test in this module uses GI, a system bus, native services or packages."""
 from collections import deque
 from contextlib import redirect_stdout
+import contextlib
 import dataclasses
 import io
 import json
@@ -70,13 +71,13 @@ class StartupTests(unittest.TestCase):
 
     def test_default_startup_offers_review_but_does_not_plan_or_apply(self):
         events, adapters, load, gi = self.run_helper()
-        self.assertEqual(events[0]["transaction_providers"], ["flatpak", "system"])
+        self.assertEqual(events[0]["transaction_providers"], ["flatpak"])
         self.assertEqual(events[0]["transaction_warning"], "")
         self.assertEqual(len(events), 1)
         self.assertEqual(adapters.mock_calls, [])
         load.assert_called_once()
         self.assertEqual([call.args[0] for call in gi.call_args_list],
-                         ["Flatpak", "PackageKitGlib"])
+                         ["Flatpak"])
 
     def test_fedora_registers_only_dnf5_daemon_and_flatpak(self):
         events, adapters, _, gi = self.run_helper(backend="dnf5daemon")
@@ -662,6 +663,25 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(self.provider_called.wait(2))
         repeat = self.confirm(3,ticket)
         self.assertIn(repeat["error_code"],{"busy","confirmation"})
+
+    def test_latest_outcome_persists_and_contains_no_approval(self):
+        ticket = self.plan(1)["ticket"]
+        self.assertFalse(self.b.catalog.receipts())
+        self.assertEqual(self.confirm(2, ticket)["data"]["status"], "applied")
+        with contextlib.closing(cat.Catalog(self.b.path)) as reopened:
+            receipt, = reopened.receipts()
+        self.assertEqual(receipt["state"], "verified")
+        self.assertEqual(receipt["provider"], "flatpak")
+        self.assertEqual(receipt["changes"][0]["target"], FLAT.package)
+        self.assertNotIn(ticket, json.dumps(receipt))
+
+    def test_journal_failure_refuses_dispatch(self):
+        ticket = self.plan(1)["ticket"]
+        with patch.object(cat.Catalog, "save_receipt", side_effect=OSError("disk full")):
+            result = self.confirm(2, ticket)
+        self.assertFalse(result["uncertain"])
+        self.assertFalse(self.fake.deployed)
+        self.assertFalse(self.b.catalog.receipts())
 
     def test_catalog_refresh_invalidates_existing_plan_without_write(self):
         ticket = self.plan(1)["ticket"]

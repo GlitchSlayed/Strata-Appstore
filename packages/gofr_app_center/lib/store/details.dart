@@ -174,6 +174,9 @@ class _AppDetailsState extends State<AppDetails> {
   Widget build(BuildContext context) {
     final row = variants.isEmpty ? null : variants[selected];
     final stale = row?['stale'] == true;
+    final updateIssue = row?['update_issue'] as String? ?? '';
+    final sourceReadOnly =
+        row?['provider'] == 'system' && widget.catalog.systemBrowseOnly;
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: theme.hintColor);
     final native =
@@ -281,7 +284,9 @@ class _AppDetailsState extends State<AppDetails> {
                           ),
                       ],
                     ),
-                    if (!stale && row['installed'] != null) ...[
+                    if (!stale &&
+                        row['installed'] != null &&
+                        !sourceReadOnly) ...[
                       const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
@@ -298,7 +303,7 @@ class _AppDetailsState extends State<AppDetails> {
                               (row['update'] != null ||
                                   native && row['provider'] == 'flatpak'))
                             FilledButton(
-                              onPressed: awaiting
+                              onPressed: awaiting || updateIssue.isNotEmpty
                                   ? null
                                   : () => _review('update'),
                               child: const Text('Review update'),
@@ -313,11 +318,14 @@ class _AppDetailsState extends State<AppDetails> {
                         ],
                       ),
                     ],
+                    if (updateIssue.isNotEmpty) Text(updateIssue),
                     const SizedBox(height: 14),
                     Text(
                       preview ??
                           (stale
-                              ? '${widget.catalog.rpmBackendName} could not recheck this RPM. Showing the last verified version. Package changes are unavailable until a successful refresh.'
+                              ? 'Source information is stale. Refresh the catalog before reviewing package changes.'
+                              : sourceReadOnly
+                              ? 'PackageKit provides installed and update information for this source.'
                               : preparing
                               ? 'Checking the selected source…'
                               : native && row['provider'] == 'system'
@@ -340,6 +348,9 @@ class _AppDetailsState extends State<AppDetails> {
                     for (final pair in [
                       ('Application ID', row['component']),
                       ('AppStream source ID', row['metadata_id']),
+                      if (row['package_id'] case final String id
+                          when id.contains(';'))
+                        ('Installed package ID', id),
                       ('Backend', row['backend']),
                       ('License', row['license']),
                       (

@@ -413,6 +413,26 @@ class CatalogPageState extends State<CatalogPage> {
                                     ),
                                   ),
                                 ),
+                              if (updates &&
+                                  source != 'flatpak' &&
+                                  catalog.ready)
+                                SliverPadding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    0,
+                                    24,
+                                    20,
+                                  ),
+                                  sliver: SliverToBoxAdapter(
+                                    child: _OtherPackages(
+                                      key: ValueKey((
+                                        'other-packages',
+                                        catalog.revision,
+                                      )),
+                                      catalog: catalog,
+                                    ),
+                                  ),
+                                ),
                               if (failedAppend &&
                                   failure != null &&
                                   catalog.error == null)
@@ -520,13 +540,37 @@ class CatalogPageState extends State<CatalogPage> {
         ),
         if (updates) ...[
           const SizedBox(height: 16),
+          if (source != 'flatpak')
+            OutlinedButton(
+              onPressed: _canRefresh && catalog.canRefreshRepositories
+                  ? catalog.refreshRepositories
+                  : null,
+              child: Text(
+                catalog.refreshingRepositories
+                    ? 'Refreshing repositories…'
+                    : 'Refresh repositories',
+              ),
+            ),
+          if (source != 'flatpak')
+            _HealthLine(
+              label: 'Repository refresh',
+              health:
+                  (_sourceStatus('system')?['health']
+                          as RecordMap?)?['repositories']
+                      as RecordMap?,
+            ),
+          for (final receipt in catalog.receipts)
+            if (source == 'all' || source == receipt['provider'])
+              _OperationReceipt(catalog: catalog, receipt: receipt),
           for (final provider in _visibleProviders)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: _ProviderUpdates(
                 name: provider == 'system' ? catalog.rpmBackendName : 'Flatpak',
                 status: _sourceStatus(provider),
-                checking: catalog.checkingUpdates,
+                checking:
+                    catalog.checkingUpdates &&
+                    (!catalog.refreshingRepositories || provider == 'system'),
                 flatpak: provider == 'flatpak',
               ),
             ),
@@ -617,6 +661,8 @@ class _ProviderUpdates extends StatelessWidget {
               '$name: Incomplete check${counts.isEmpty ? '' : ' · $counts'}',
             'unavailable' =>
               '$name updates unavailable. Cached results may be shown.',
+            'busy' => '$name is busy with another package operation.',
+            'unsupported' => '$name does not support update discovery.',
             _ => '$name: Updates haven’t been checked.',
           };
     return Semantics(
@@ -705,6 +751,154 @@ class AppIcon extends StatelessWidget {
   }
 }
 
+class _OtherPackages extends StatefulWidget {
+  const _OtherPackages({required this.catalog, super.key});
+  final Catalog catalog;
+
+  @override
+  State<_OtherPackages> createState() => _OtherPackagesState();
+}
+
+class _OtherPackagesState extends State<_OtherPackages> {
+  final rows = <RecordMap>[];
+  bool more = true;
+  bool loading = false;
+  String? error;
+  String? generation;
+
+  Future<void> _load() async {
+    if (loading || !more) return;
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final result = await widget.catalog.send('system_updates', {
+        'offset': rows.length,
+        'limit': 48,
+        if (generation != null) 'generation': generation,
+      });
+      if (!mounted) return;
+      setState(() {
+        if (result['reset'] == true) rows.clear();
+        generation = result['generation'] as String?;
+        rows.addAll((result['rows'] as List).cast<RecordMap>());
+        more = result['more'] == true;
+      });
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    title: const Text('Other system packages'),
+    onExpansionChanged: (expanded) {
+      if (expanded && rows.isEmpty) unawaited(_load());
+    },
+    children: [
+      for (final row in rows)
+        ListTile(
+          title: Text(row['name'] as String),
+          subtitle: Text(
+            [
+              row['version'],
+              row['arch'],
+              row['repo'],
+              if (row['cached'] == true) 'Cached candidate',
+              if (row['issue'] case final String issue when issue.isNotEmpty)
+                issue,
+            ].join(' · '),
+          ),
+        ),
+      if (loading) const LinearProgressIndicator(),
+      if (error != null) Text(error!),
+      if (more && !loading)
+        TextButton(
+          onPressed: _load,
+          child: Text(error == null ? 'Load more packages' : 'Retry'),
+        ),
+      if (!more && rows.isEmpty)
+        const Text('No additional package candidates listed.'),
+    ],
+  );
+}
+
+class _HealthLine extends StatelessWidget {
+  const _HealthLine({required this.label, required this.health});
+  final String label;
+  final RecordMap? health;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = switch (health?['state']) {
+      'complete' => 'Current',
+      'partial' => 'Incomplete',
+      'busy' => 'Provider busy',
+      'unsupported' => 'Unsupported',
+      'unavailable' => 'Unavailable',
+      _ => 'Not checked',
+    };
+    final synced = health?['synced'] as int?;
+    final warning = health?['warning'] as String? ?? '';
+    return Text(
+      [
+        '$label · $state',
+        if (synced != null)
+          'Last successful read: ${_localDate(context, synced)}',
+        if (warning.isNotEmpty) warning,
+      ].join(' · '),
+    );
+  }
+}
+
+String _localDate(BuildContext context, int seconds) {
+  final value = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+  final localizations = MaterialLocalizations.of(context);
+  return '${localizations.formatCompactDate(value)} '
+      '${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(value))}';
+}
+
+class _OperationReceipt extends StatelessWidget {
+  const _OperationReceipt({required this.catalog, required this.receipt});
+  final Catalog catalog;
+  final RecordMap receipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = receipt['provider'] as String;
+    final verified = receipt['state'] == 'verified';
+    final message = switch (receipt['recheck']) {
+      'matches-reviewed-targets' =>
+        'Current installed packages match the reviewed targets.',
+      'differs-from-reviewed-targets' =>
+        'Current installed packages differ from the reviewed targets.',
+      'unavailable' => 'The current installed state could not be verified.',
+      _ =>
+        verified
+            ? 'Applied changes verified.'
+            : 'Completion could not be verified.',
+    };
+    return ListTile(
+      title: Text(
+        '${catalog.sourceName(provider)} · ${receipt['application']}',
+      ),
+      subtitle: Text(message),
+      trailing: verified
+          ? null
+          : TextButton(
+              onPressed:
+                  catalog.ready && !catalog.busy && !catalog.transactionBusy
+                  ? () => catalog.recheckOperation(provider)
+                  : null,
+              child: const Text('Recheck installed state'),
+            ),
+    );
+  }
+}
+
 class _Sources extends StatelessWidget {
   const _Sources(this.catalog);
   final Catalog catalog;
@@ -757,6 +951,31 @@ class _Sources extends StatelessWidget {
             ),
         ],
       ),
+      for (final source in catalog.sources)
+        if (source['health'] case final RecordMap health
+            when health.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          _HealthLine(
+            label: 'AppStream metadata',
+            health: health['metadata'] as RecordMap?,
+          ),
+          _HealthLine(
+            label: 'Installed inventory',
+            health: health['inventory'] as RecordMap?,
+          ),
+          _HealthLine(
+            label: 'Update candidates',
+            health: health['updates'] as RecordMap?,
+          ),
+          _HealthLine(
+            label: 'Repository refresh',
+            health:
+                (health['repositories'] ?? health['repository_capability'])
+                    as RecordMap?,
+          ),
+        ],
+      for (final receipt in catalog.receipts)
+        _OperationReceipt(catalog: catalog, receipt: receipt),
       const SizedBox(height: 24),
       if (catalog.transactionWarning case final String warning) Text(warning),
       Text(
