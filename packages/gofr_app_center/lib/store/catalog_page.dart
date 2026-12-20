@@ -28,10 +28,10 @@ class CatalogPage extends StatefulWidget {
   final String initialQuery;
 
   @override
-  State<CatalogPage> createState() => _CatalogPageState();
+  State<CatalogPage> createState() => CatalogPageState();
 }
 
-class _CatalogPageState extends State<CatalogPage> {
+class CatalogPageState extends State<CatalogPage> {
   final focus = FocusNode();
   final scroll = ScrollController();
   late final text = TextEditingController(text: widget.initialQuery);
@@ -47,6 +47,7 @@ class _CatalogPageState extends State<CatalogPage> {
   bool updateCheckQueued = false;
   String source = 'all';
   String? failure;
+  bool failedAppend = false;
   String get view => sections[widget.section].view;
   Catalog get catalog => widget.catalog;
   Profile get profile => widget.profile;
@@ -74,6 +75,7 @@ class _CatalogPageState extends State<CatalogPage> {
     if (scroll.hasClients &&
         scroll.position.extentAfter < 650 &&
         !pending &&
+        failure == null &&
         more) {
       unawaited(_load(append: true));
     }
@@ -111,9 +113,8 @@ class _CatalogPageState extends State<CatalogPage> {
     debounce?.cancel();
     final ticket = ++serial;
     profile.mark('input', {'ticket': ticket});
-    setState(() {
-      pending = true;
-    });
+    _resetResults();
+    setState(() => pending = true);
     debounce = Timer(
       const Duration(milliseconds: 65),
       () => _load(ticket: ticket),
@@ -125,7 +126,6 @@ class _CatalogPageState extends State<CatalogPage> {
     final generation = ticket ?? ++serial;
     if (generation != serial) return;
     final offset = append ? rows.length : 0;
-    final previousExtent = scroll.hasClients ? scroll.offset : 0.0;
     setState(() {
       pending = true;
       failure = null;
@@ -154,7 +154,6 @@ class _CatalogPageState extends State<CatalogPage> {
         more = page['more'] as bool;
         pending = false;
       });
-      if (!append && previousExtent > 0 && scroll.hasClients) scroll.jumpTo(0);
       profile.afterFrame('results-built', {
         'ticket': generation,
         'count': rows.length,
@@ -167,46 +166,44 @@ class _CatalogPageState extends State<CatalogPage> {
       if (!mounted || generation != serial) return;
       setState(() {
         failure = error.toString();
+        failedAppend = append;
         pending = false;
       });
     }
   }
 
-  String _updateStatus() {
-    if (catalog.checkingUpdates)
-      return 'Checking ${catalog.rpmBackendName} and Flatpak for updates…';
-    final labels = <String>[];
-    for (final provider in ['system', 'flatpak']) {
-      if (source != 'all' && source != provider) continue;
-      final status = catalog.sources
-          .where((row) => row['provider'] == provider)
-          .firstOrNull;
-      final name = provider == 'system' ? catalog.rpmBackendName : 'Flatpak';
-      final state = status?['update_state'];
-      if (state == 'unavailable') {
-        labels.add(
-          provider == 'system'
-              ? '$name updates unavailable; cached RPM results may be shown'
-              : 'Flatpak updates unavailable',
-        );
-      } else if (state == 'complete' || state == 'partial') {
-        final apps = status?['app_updates'] as int? ?? 0;
-        final other = status?['other_updates'] as int? ?? 0;
-        final kind = provider == 'flatpak' ? 'runtime' : 'other package';
-        final warning = state == 'partial' ? ' (incomplete results)' : '';
-        labels.add('$name: $apps app, $other $kind$warning');
-      } else {
-        labels.add('$name not checked yet');
-      }
-    }
-    return labels.join('  ·  ');
+  void _resetResults() {
+    rows.clear();
+    featured = const [];
+    more = false;
+    failure = null;
+    if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
   }
 
   void _filter(String value) {
+    if (source == value) return;
     debounce?.cancel();
-    setState(() => source = value);
+    setState(() {
+      source = value;
+      _resetResults();
+    });
     unawaited(_load());
   }
+
+  RecordMap? _sourceStatus(String provider) =>
+      catalog.sources.where((row) => row['provider'] == provider).firstOrNull;
+
+  Iterable<String> get _visibleProviders =>
+      source == 'all' ? const ['system', 'flatpak'] : [source];
+
+  bool get _upToDate =>
+      !catalog.checkingUpdates &&
+      _visibleProviders.every((provider) {
+        final status = _sourceStatus(provider);
+        return status?['update_state'] == 'complete' &&
+            status?['app_updates'] == 0 &&
+            status?['other_updates'] == 0;
+      });
 
   Future<void> _open(RecordMap row) async {
     profile.mark('details-request');
@@ -217,292 +214,456 @@ class _CatalogPageState extends State<CatalogPage> {
           profile: profile,
           id: row['id'] as String,
           preferred: source,
+          view: view,
         ),
       ),
+    );
+  }
+
+  void focusSearch() {
+    if (view == 'sources') return;
+    if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+    final inner = focus.descendants
+        .where((node) => node.canRequestFocus)
+        .firstOrNull;
+    (inner ?? focus).requestFocus();
+    text.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: text.text.length,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final sources = view == 'sources';
-    final problem = catalog.error ?? failure;
-    final loading = !catalog.ready || pending || catalog.busy;
-    final warnings = catalog.sources
-        .where((s) => (s['warning'] as String).isNotEmpty)
-        .length;
-    final updateView = view == 'updates';
+    final discover = view == 'all';
+    final updates = view == 'updates';
+    final label = sections[widget.section].label;
+    final loading =
+        catalog.error == null && (!catalog.ready || pending || catalog.busy);
+    final hasWarnings = _visibleProviders.any(
+      (provider) =>
+          (_sourceStatus(provider)?['warning'] as String?)?.isNotEmpty == true,
+    );
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
-          if (!sources) {
-            final inner = focus.descendants
-                .where((n) => n.canRequestFocus)
-                .firstOrNull;
-            (inner ?? focus).requestFocus();
-            text.selection = TextSelection(
-              baseOffset: 0,
-              extentOffset: text.text.length,
-            );
-          }
-        },
         const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (!sources && text.text.isNotEmpty) {
-            text.clear();
-            _typed('');
-          }
+          if (sources || text.text.isEmpty) return;
+          text.clear();
+          _typed('');
         },
       },
       child: YaruDetailPage(
         appBar: YaruWindowTitleBar(
           border: BorderSide.none,
-          title: sources
-              ? const Text('Software sources')
-              : SizedBox(
-                  width: kSearchBarWidth,
-                  child: YaruSearchField(
-                    key: const ValueKey('catalog-search'),
-                    autofocus: false,
-                    controller: text,
-                    focusNode: focus,
-                    onChanged: _typed,
-                    hintText: 'Search apps, packages, and categories',
-                    onClear: () {
-                      if (text.text.isNotEmpty) _typed('');
-                    },
-                    onSubmitted: (_) {
-                      debounce?.cancel();
-                      unawaited(_load());
-                    },
-                  ),
-                ),
           actions: [
-            YaruIconButton(
-              onPressed:
-                  !catalog.ready || catalog.busy || catalog.transactionBusy
-                  ? null
-                  : () => catalog.refresh(updates: true),
-              icon: const Icon(YaruIcons.refresh, size: 18),
-              tooltip:
-                  'Check ${catalog.rpmBackendName} and configured Flatpak sources for updates',
-            ),
+            if (!updates)
+              YaruIconButton(
+                onPressed: _canRefresh ? () => catalog.refresh() : null,
+                icon: const Icon(YaruIcons.refresh, size: 18),
+                tooltip: 'Refresh the local catalog',
+              ),
           ],
         ),
-        body: problem != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(problem),
-                ),
-              )
-            : sources
+        body: sources
             ? _Sources(catalog)
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (loading)
-                    const YaruLinearProgressIndicator(strokeWidth: 2)
-                  else
-                    const SizedBox(height: 2),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 20, 28, 12),
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      runSpacing: 12,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          sections[widget.section].label,
-                          style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        SizedBox(
-                          width: 352,
-                          child: DefaultTabController(
-                            length: choices.length,
-                            initialIndex: choices.indexOf(source),
-                            child: YaruTabBar(
-                              onTap: (index) => _filter(choices[index]),
-                              tabs: [
-                                for (final choice in choices)
-                                  YaruTab(
-                                    label: choice == 'all'
-                                        ? 'All sources'
-                                        : catalog.sourceName(choice),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (warnings > 0 || updateView)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
-                      child: Text(
-                        updateView ? _updateStatus() : 'Some sources are incomplete. See Sources for details.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                  Expanded(
-                    child: rows.isEmpty
-                        ? Center(
-                            child: Text(
-                              loading
-                                  ? 'Reading the local catalog…'
-                                  : text.text.isNotEmpty
-                                  ? 'No apps match this search.'
-                                  : updateView
-                                  ? 'No app updates reported by the available sources.'
-                                  : 'No apps in this view. Check Sources for availability.',
-                            ),
-                          )
-                        : ResponsiveLayoutBuilder(
-                            builder: (context) {
-                              final layout = ResponsiveLayout.of(context);
-                              return NotificationListener<ScrollNotification>(
-                                onNotification: (event) {
-                                  if (event is ScrollStartNotification)
-                                    profile.mark('scroll-start');
-                                  if (event is ScrollEndNotification)
-                                    profile.mark('scroll-end');
-                                  return false;
-                                },
-                                child: CustomScrollView(
-                                  key: const ValueKey('app-grid'),
-                                  controller: scroll,
-                                  slivers: [
-                                    if (featured.isNotEmpty &&
-                                        text.text.trim().isEmpty)
-                                      SliverToBoxAdapter(
-                                        child: Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            28,
-                                            4,
-                                            28,
-                                            14,
-                                          ),
-                                          child: CategoryBanner(
-                                            items: featured,
-                                            onOpen: _open,
-                                            slogan: 'Graphics & design',
-                                            height:
-                                                172 *
-                                                MediaQuery.textScalerOf(context)
-                                                    .scale(1)
-                                                    .clamp(1.0, 2.0),
-                                            buttonLabel: 'Explore graphics',
-                                            onPressed: () {
-                                              text.text = 'graphics';
-                                              _typed('graphics');
-                                            },
-                                          ),
-                                        ),
-                                      ),
-                                    SliverPadding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        24,
-                                        4,
-                                        24,
-                                        24,
-                                      ),
-                                      sliver: SliverGrid.builder(
-                                        gridDelegate:
-                                            SliverGridDelegateWithFixedCrossAxisCount(
-                                              crossAxisCount:
-                                                  layout.cardColumnCount,
-                                              mainAxisExtent:
-                                                  layout.cardSize.height *
-                                                  MediaQuery.textScalerOf(
-                                                    context,
-                                                  ).scale(1).clamp(1.0, 2.0),
-                                              crossAxisSpacing: kSpacingSmall,
-                                              mainAxisSpacing: kSpacingSmall,
-                                            ),
-                                        itemCount: rows.length,
-                                        itemBuilder: (context, i) {
-                                          final row = rows[i];
-                                          final labels =
-                                              (row['sources'] as List)
-                                                  .cast<String>()
-                                                  .map(catalog.sourceName)
-                                                  .join('  ·  ');
-                                          return AppCard(
-                                            key: ValueKey(row['id']),
-                                            title: AppTitle(
-                                              title: row['name'] as String,
-                                              showPublisher: false,
-                                            ),
-                                            summary: row['summary'] as String,
-                                            iconWidget: AppIcon(row),
-                                            footer: Row(
-                                              children: [
-                                                Icon(
-                                                  (row['sources'] as List)
-                                                              .first ==
-                                                          'system'
-                                                      ? YaruIcons.package
-                                                      : YaruIcons
-                                                            .package_flatpak,
-                                                  size: 14,
-                                                  color: Theme.of(context)
-                                                      .hintColor,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Flexible(
-                                                  child: Text(
-                                                    labels,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .bodySmall
-                                                        ?.copyWith(
-                                                          color: Theme.of(
-                                                            context,
-                                                          ).hintColor,
-                                                        ),
-                                                  ),
-                                                ),
-                                                if (row['installed'] == true ||
-                                                    row['update'] == true) ...[
-                                                  const SizedBox(width: 14),
-                                                  Icon(
-                                                    row['update'] == true
-                                                        ? YaruIcons.update
-                                                        : YaruIcons.checkmark,
-                                                    size: 14,
-                                                    color: Theme.of(context)
-                                                        .colorScheme
-                                                        .primary,
-                                                  ),
-                                                  const SizedBox(width: 4),
-                                                  Text(
-                                                    row['update'] == true
-                                                        ? 'Update'
-                                                        : 'Installed',
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .bodySmall,
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                            onTap: () => _open(row),
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ],
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = discover && constraints.maxWidth >= 720
+                      ? 2
+                      : 1;
+                  return Column(
+                    children: [
+                      if (loading)
+                        const YaruLinearProgressIndicator(strokeWidth: 2)
+                      else
+                        const SizedBox(height: 2),
+                      Expanded(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (event) {
+                            if (event is ScrollStartNotification) {
+                              profile.mark('scroll-start');
+                            }
+                            if (event is ScrollEndNotification) {
+                              profile.mark('scroll-end');
+                            }
+                            return false;
+                          },
+                          child: CustomScrollView(
+                            key: const ValueKey('app-grid'),
+                            controller: scroll,
+                            slivers: [
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  20,
+                                  24,
+                                  16,
                                 ),
-                              );
-                            },
+                                sliver: SliverToBoxAdapter(
+                                  child: _toolbar(context, label, updates),
+                                ),
+                              ),
+                              if (!updates && hasWarnings)
+                                const SliverPadding(
+                                  padding: EdgeInsets.fromLTRB(24, 0, 24, 12),
+                                  sliver: SliverToBoxAdapter(
+                                    child: Text(
+                                      'Some sources are incomplete. See Sources for details.',
+                                    ),
+                                  ),
+                                ),
+                              if (catalog.error case final String error)
+                                SliverToBoxAdapter(
+                                  child: _CatalogNotice(
+                                    message: 'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
+                                    detail: error,
+                                  ),
+                                )
+                              else if (!failedAppend && failure != null)
+                                SliverToBoxAdapter(
+                                  child: _CatalogNotice(
+                                    message: 'Could not load apps.',
+                                    detail: failure,
+                                    onRetry: () => _load(),
+                                  ),
+                                ),
+                              if (discover &&
+                                  featured.isNotEmpty &&
+                                  text.text.trim().isEmpty)
+                                SliverPadding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    0,
+                                    24,
+                                    16,
+                                  ),
+                                  sliver: SliverToBoxAdapter(
+                                    child: CategoryBanner(
+                                      items: featured,
+                                      onOpen: _open,
+                                      onBrowse: () {
+                                        text.text = 'graphics';
+                                        _typed('graphics');
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              if (rows.isNotEmpty)
+                                SliverPadding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    0,
+                                    24,
+                                    24,
+                                  ),
+                                  sliver: SliverList.builder(
+                                    itemCount:
+                                        (rows.length + columns - 1) ~/ columns,
+                                    itemBuilder: (context, index) {
+                                      final first = index * columns;
+                                      if (!discover) {
+                                        final row = rows[first];
+                                        return _ManagementRow(
+                                          key: ValueKey(row['id']),
+                                          row: row,
+                                          subtitle: source == 'all'
+                                              ? row['summary'] as String
+                                              : catalog.sourceName(source),
+                                          onOpen: () => _open(row),
+                                        );
+                                      }
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 10,
+                                        ),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            for (
+                                              var column = 0;
+                                              column < columns;
+                                              column++
+                                            ) ...[
+                                              if (column > 0)
+                                                const SizedBox(width: 10),
+                                              Expanded(
+                                                child:
+                                                    first + column < rows.length
+                                                    ? _card(
+                                                        rows[first + column],
+                                                      )
+                                                    : const SizedBox.shrink(),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                )
+                              else if (failure == null && catalog.error == null)
+                                SliverToBoxAdapter(
+                                  child: _CatalogNotice(
+                                    message: _emptyMessage(
+                                      loading,
+                                      updates,
+                                      discover,
+                                    ),
+                                  ),
+                                ),
+                              if (failedAppend &&
+                                  failure != null &&
+                                  catalog.error == null)
+                                SliverToBoxAdapter(
+                                  child: _CatalogNotice(
+                                    message: 'Could not load more apps.',
+                                    detail: failure,
+                                    onRetry: () => _load(append: true),
+                                  ),
+                                ),
+                            ],
                           ),
-                  ),
-                ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
       ),
+    );
+  }
+
+  bool get _canRefresh =>
+      catalog.ready && !catalog.busy && !catalog.transactionBusy;
+
+  String _emptyMessage(bool loading, bool updates, bool discover) {
+    if (loading) return 'Reading the local catalog…';
+    if (text.text.trim().isNotEmpty) return 'No apps match this search.';
+    if (!updates) {
+      return discover
+          ? 'No apps are available from these sources.'
+          : 'No installed apps are listed for these sources.';
+    }
+    return _upToDate
+        ? 'Up to date'
+        : 'No app updates listed for these sources.';
+  }
+
+  Widget _toolbar(BuildContext context, String label, bool updates) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  label,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+            if (updates)
+              IconButton(
+                tooltip: 'Check for updates',
+                onPressed: _canRefresh
+                    ? () => catalog.refresh(updates: true)
+                    : null,
+                icon: const Icon(YaruIcons.refresh),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: YaruSearchField(
+            key: const ValueKey('catalog-search'),
+            autofocus: false,
+            height: MediaQuery.textScalerOf(context).scale(16) + 30,
+            style: YaruSearchFieldStyle.outlined,
+            clearIconSemanticLabel: 'Clear search',
+            controller: text,
+            focusNode: focus,
+            onChanged: _typed,
+            hintText: 'Search apps, packages, and categories',
+            onClear: () {
+              if (text.text.isNotEmpty) _typed('');
+            },
+            onSubmitted: (_) {
+              debounce?.cancel();
+              unawaited(_load());
+            },
+          ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final choice in choices)
+              ChoiceChip(
+                label: Text(
+                  choice == 'all' ? 'All sources' : catalog.sourceName(choice),
+                ),
+                selected: source == choice,
+                showCheckmark: false,
+                onSelected: (_) => _filter(choice),
+              ),
+          ],
+        ),
+        if (updates) ...[
+          const SizedBox(height: 16),
+          for (final provider in _visibleProviders)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: _ProviderUpdates(
+                name: provider == 'system' ? catalog.rpmBackendName : 'Flatpak',
+                status: _sourceStatus(provider),
+                checking: catalog.checkingUpdates,
+                flatpak: provider == 'flatpak',
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  String _sourceLabels(RecordMap row) => (row['sources'] as List)
+      .cast<String>()
+      .map(catalog.sourceName)
+      .join('  ·  ');
+
+  Widget _card(RecordMap row) => AppCard(
+    key: ValueKey(row['id']),
+    title: AppTitle(title: row['name'] as String, showPublisher: false),
+    summary: row['summary'] as String,
+    iconWidget: AppIcon(row),
+    footer: Wrap(
+      spacing: 10,
+      runSpacing: 4,
+      children: [
+        Text(_sourceLabels(row)),
+        if (row['update'] == true)
+          const Text('Update available')
+        else if (row['installed'] == true)
+          const Text('Installed'),
+      ],
+    ),
+    onTap: () => _open(row),
+  );
+}
+
+class _CatalogNotice extends StatelessWidget {
+  const _CatalogNotice({required this.message, this.detail, this.onRetry});
+
+  final String message;
+  final String? detail;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+    child: Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(message, style: Theme.of(context).textTheme.titleMedium),
+          if (detail case final String text) Text(text),
+          if (onRetry != null)
+            TextButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
+    ),
+  );
+}
+
+class _ProviderUpdates extends StatelessWidget {
+  const _ProviderUpdates({
+    required this.name,
+    required this.status,
+    required this.checking,
+    required this.flatpak,
+  });
+
+  final String name;
+  final RecordMap? status;
+  final bool checking;
+  final bool flatpak;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final state = status?['update_state'];
+    final apps = status?['app_updates'] as int?;
+    final other = status?['other_updates'] as int?;
+    final unit = flatpak ? 'runtime' : 'other package';
+    final counts = [
+      if (apps != null) '$apps app${apps == 1 ? '' : 's'}',
+      if (other != null) '$other $unit${other == 1 ? '' : 's'}',
+    ].join(', ');
+    final message = checking
+        ? '$name: Checking for updates…'
+        : switch (state) {
+            'complete' => '$name: $counts',
+            'partial' =>
+              '$name: Incomplete check${counts.isEmpty ? '' : ' · $counts'}',
+            'unavailable' =>
+              '$name updates unavailable. Cached results may be shown.',
+            _ => '$name: Updates haven’t been checked.',
+          };
+    return Semantics(
+      liveRegion: true,
+      child: Text(message, style: theme.textTheme.bodySmall),
+    );
+  }
+}
+
+class _ManagementRow extends StatelessWidget {
+  const _ManagementRow({
+    required this.row,
+    required this.subtitle,
+    required this.onOpen,
+    super.key,
+  });
+
+  final RecordMap row;
+  final String subtitle;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          leading: SizedBox.square(
+            dimension: 36,
+            child: FittedBox(child: AppIcon(row)),
+          ),
+          title: Text(
+            row['name'] as String,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          subtitle: subtitle.isEmpty ? null : Text(subtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onOpen,
+        ),
+        const Divider(height: 1),
+      ],
     );
   }
 }
@@ -551,14 +712,17 @@ class _Sources extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(28),
     children: [
-      Text(
-        'Where apps come from',
-        style: Theme.of(context).textTheme.headlineSmall,
+      Semantics(
+        header: true,
+        child: Text(
+          'Software sources',
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
       ),
-      const SizedBox(height: 16),
-      const Text(
-        'System packages use the selected native provider for this distribution. Flatpak sources stay separate per installation, remote and branch.',
-      ),
+      if (catalog.error case final String error) ...[
+        const SizedBox(height: 12),
+        Text(error),
+      ],
       const SizedBox(height: 20),
       if (catalog.busy) const YaruLinearProgressIndicator(strokeWidth: 2),
       YaruTileList(

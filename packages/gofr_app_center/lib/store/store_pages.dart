@@ -11,40 +11,17 @@ class NavigationTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final listTileTheme = theme.listTileTheme;
-    final scope = YaruMasterTileScope.maybeOf(context);
-    final isSelected = scope?.selected ?? false;
-
-    final backgroundColor = isSelected
-        ? listTileTheme.selectedTileColor
-        : listTileTheme.tileColor;
-
-    return YaruMasterTile(
-      title: title,
-      decoration: BoxDecoration(
-        border: BoxBorder.all(color: Colors.transparent, width: 2),
-        borderRadius: const BorderRadius.all(
-          Radius.circular(kYaruButtonRadius),
-        ),
-        color: backgroundColor,
-      ),
-      focusDecoration: BoxDecoration(
-        border: BoxBorder.all(color: theme.primaryColor, width: 2),
-        borderRadius: const BorderRadius.all(
-          Radius.circular(kYaruButtonRadius),
-        ),
-        color: backgroundColor ?? theme.cardColor,
-      ),
-      leading: leading,
-      trailing: trailing,
-      selected: isSelected,
+    final colors = Theme.of(context).colorScheme;
+    return ListTileTheme.merge(
+      selectedTileColor: colors.primaryContainer,
+      selectedColor: colors.onPrimaryContainer,
+      child: YaruMasterTile(title: title, leading: leading, trailing: trailing),
     );
   }
 }
 
 const sections = [
-  (label: 'Explore', icon: YaruIcons.compass, view: 'all'),
+  (label: 'Discover', icon: YaruIcons.compass, view: 'all'),
   (label: 'Installed', icon: YaruIcons.checkmark, view: 'installed'),
   (label: 'Updates', icon: YaruIcons.update, view: 'updates'),
   (label: 'Sources', icon: YaruIcons.package, view: 'sources'),

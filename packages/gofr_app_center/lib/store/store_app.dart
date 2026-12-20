@@ -36,6 +36,10 @@ class StoreApp extends StatefulWidget {
 class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
   final details = GlobalKey<NavigatorState>();
+  final pages = List.generate(
+    sections.length,
+    (_) => GlobalKey<CatalogPageState>(),
+  );
   late Locale locale;
 
   @override
@@ -59,6 +63,20 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
       root.maybePop();
     } else {
       details.currentState?.maybePop();
+    }
+  }
+
+  void focusSearch() {
+    if (navigator.currentState?.canPop() == true ||
+        details.currentState?.canPop() == true) {
+      return;
+    }
+    for (final page in pages) {
+      final state = page.currentState;
+      if (state != null && ModalRoute.of(state.context)?.isCurrent == true) {
+        state.focusSearch();
+        return;
+      }
     }
   }
 
@@ -87,6 +105,8 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
           );
         },
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): goBack,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            focusSearch,
       },
       child: YaruTheme(
         data: widget.themeData,
@@ -113,7 +133,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
               PointerDeviceKind.trackpad,
             },
           ),
-          home: _StoreAppHome(widget, details),
+          home: _StoreAppHome(widget, details, pages),
         ),
       ),
     ),
@@ -121,13 +141,15 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
 }
 
 class _StoreAppHome extends StatelessWidget {
-  const _StoreAppHome(this.app, this.navigatorKey);
+  const _StoreAppHome(this.app, this.navigatorKey, this.pages);
   final GlobalKey<NavigatorState> navigatorKey;
+  final List<GlobalKey<CatalogPageState>> pages;
   final StoreApp app;
 
   @override
   Widget build(BuildContext context) {
     final textScalar = MediaQuery.textScalerOf(context);
+    final paneWidth = kPaneWidth * textScalar.scale(1).clamp(1.0, 1.4);
     return Scaffold(
       body: YaruMasterDetailPage(
         navigatorKey: navigatorKey,
@@ -142,16 +164,16 @@ class _StoreAppHome extends StatelessWidget {
           title: Text(sections[index].label),
         ),
         pageBuilder: (context, index) => CatalogPage(
-          key: ValueKey(index),
+          key: pages[index],
           catalog: app.catalog,
           profile: app.profile,
           section: index,
           initialQuery: index == app.initialIndex ? app.initialQuery : '',
         ),
         paneLayoutDelegate: YaruResizablePaneDelegate(
-          initialPaneSize: kPaneWidth * textScalar.scale(1),
-          minPaneSize: kPaneWidth * textScalar.scale(1),
-          minPageSize: kCardSizeWide.width + (kPagePadding * 2),
+          initialPaneSize: paneWidth,
+          minPaneSize: paneWidth,
+          minPageSize: 360,
         ),
         appBar: YaruWindowTitleBar(
           title: const Text('Strata Appstore'),

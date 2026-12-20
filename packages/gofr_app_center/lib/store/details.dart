@@ -16,12 +16,14 @@ class AppDetails extends StatefulWidget {
     required this.profile,
     required this.id,
     required this.preferred,
+    required this.view,
     super.key,
   });
   final Catalog catalog;
   final Profile profile;
   final String id;
   final String preferred;
+  final String view;
   @override
   State<AppDetails> createState() => _AppDetailsState();
 }
@@ -32,6 +34,8 @@ class _AppDetailsState extends State<AppDetails> {
   String? error;
   String? preview;
   bool preparing = false;
+  bool fetching = false;
+  int request = 0;
   int lastRevision = -1;
 
   @override
@@ -58,26 +62,58 @@ class _AppDetailsState extends State<AppDetails> {
   }
 
   Future<void> _fetch({bool keepSource = false}) async {
-    final previous = keepSource && variants.isNotEmpty
-        ? variants[selected]['variant']
-        : null;
+    final generation = ++request;
+    setState(() => fetching = true);
     try {
       final data = await widget.catalog.send('details', {'app': widget.id});
-      if (!mounted) return;
+      if (!mounted || generation != request) return;
+      final previous = keepSource && variants.isNotEmpty
+          ? variants[selected]['variant']
+          : null;
       setState(() {
         variants = (data['variants'] as List).cast<RecordMap>();
-        final match = variants.indexWhere(
-          (v) => previous == null
-              ? v['provider'] == widget.preferred
-              : v['variant'] == previous,
-        );
-        selected = match < 0 ? 0 : match;
-        error = null;
+        final match = variants.indexWhere((row) => row['variant'] == previous);
+        selected = match >= 0 ? match : _preferredVariant();
+        if (keepSource && match < 0 && previous != null) preview = null;
+        error = variants.isEmpty
+            ? 'This app is no longer in the catalog.'
+            : null;
+        fetching = false;
       });
       widget.profile.afterFrame('details-built');
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted && generation == request) {
+        setState(() {
+          error = e.toString();
+          fetching = false;
+        });
+      }
     }
+  }
+
+  int _preferredVariant() {
+    bool matchesProvider(RecordMap row) =>
+        widget.preferred == 'all' || row['provider'] == widget.preferred;
+
+    bool matchesView(RecordMap row) => switch (widget.view) {
+      'installed' => row['installed'] == true,
+      'updates' => row['installed'] == true && row['update'] != null,
+      _ => true,
+    };
+
+    if (widget.view != 'all') {
+      final eligible = variants.indexWhere(
+        (row) =>
+            matchesProvider(row) && matchesView(row) && row['stale'] != true,
+      );
+      if (eligible >= 0) return eligible;
+    }
+    final matching = variants.indexWhere(
+      (row) => matchesProvider(row) && matchesView(row),
+    );
+    if (matching >= 0) return matching;
+    final provider = variants.indexWhere(matchesProvider);
+    return provider >= 0 ? provider : 0;
   }
 
   Future<void> _review(String action) async {
@@ -145,6 +181,7 @@ class _AppDetailsState extends State<AppDetails> {
         widget.catalog.supportsTransactionPlan(row['provider'] as String);
     final awaiting =
         preparing ||
+        fetching ||
         widget.catalog.transactionBusy ||
         (native && widget.catalog.busy);
     return CallbackShortcuts(
@@ -174,42 +211,9 @@ class _AppDetailsState extends State<AppDetails> {
                         : row['developer'] as String,
                   ),
                   iconWidget: SizedBox.square(
-                    dimension: 92,
+                    dimension: 72,
                     child: FittedBox(child: AppIcon(row)),
                   ),
-                  actions: stale || row['installed'] == null
-                      ? null
-                      : Padding(
-                          padding: const EdgeInsets.only(left: 12),
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              if (row['installed'] == false)
-                                FilledButton(
-                                  onPressed: awaiting
-                                      ? null
-                                      : () => _review('install'),
-                                  child: const Text('Review install'),
-                                ),
-                              if (row['installed'] == true &&
-                                  (row['update'] != null ||
-                                      native && row['provider'] == 'flatpak'))
-                                FilledButton(
-                                  onPressed: awaiting
-                                      ? null
-                                      : () => _review('update'),
-                                  child: const Text('Review update'),
-                                ),
-                              if (row['installed'] == true)
-                                OutlinedButton(
-                                  onPressed: awaiting
-                                      ? null
-                                      : () => _review('remove'),
-                                  child: const Text('Review removal'),
-                                ),
-                            ],
-                          ),
-                        ),
                 ),
                 actionBar: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -247,8 +251,10 @@ class _AppDetailsState extends State<AppDetails> {
                                 if (item['stale'] == true)
                                   'Last verified installation'
                                 else if (item['installed'] == true)
-                                  'Installed',
-                                if (item['installed'] == null)
+                                  'Installed'
+                                else if (item['installed'] == false)
+                                  'Not installed'
+                                else
                                   'Installation unknown',
                               ].where((s) => s != '').join('  ·  '),
                             ),
@@ -256,7 +262,10 @@ class _AppDetailsState extends State<AppDetails> {
                               [
                                 item['package'],
                                 item['scope'],
-                                item['version'],
+                                if (item['version'] == '')
+                                  'Version unknown'
+                                else
+                                  item['version'],
                               ].where((s) => s != '').join('  ·  '),
                               style: theme.textTheme.bodySmall,
                             ),
@@ -272,6 +281,38 @@ class _AppDetailsState extends State<AppDetails> {
                           ),
                       ],
                     ),
+                    if (!stale && row['installed'] != null) ...[
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (row['installed'] == false)
+                            FilledButton(
+                              onPressed: awaiting
+                                  ? null
+                                  : () => _review('install'),
+                              child: const Text('Review install'),
+                            ),
+                          if (row['installed'] == true &&
+                              (row['update'] != null ||
+                                  native && row['provider'] == 'flatpak'))
+                            FilledButton(
+                              onPressed: awaiting
+                                  ? null
+                                  : () => _review('update'),
+                              child: const Text('Review update'),
+                            ),
+                          if (row['installed'] == true)
+                            OutlinedButton(
+                              onPressed: awaiting
+                                  ? null
+                                  : () => _review('remove'),
+                              child: const Text('Review removal'),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Text(
                       preview ??
@@ -348,11 +389,6 @@ class _AppDetailsState extends State<AppDetails> {
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Links from the selected source’s AppStream metadata. Images are not loaded automatically.',
-                        style: muted,
                       ),
                       const SizedBox(height: 8),
                       for (final screenshot in screenshots.cast<RecordMap>())
