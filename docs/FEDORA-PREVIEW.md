@@ -21,8 +21,8 @@ runs the command-line help and native dependency probe. Download the
 
 Run App Store CI manually with **Run workflow** to build an artifact.
 For publication, push a tag matching the version and release from the
-RPM spec. For the current `0.1.0~dev5-1` spec, the tag is
-`rpm-v0.1.0-dev5-1`. After checks pass, the tag run publishes a GitHub
+RPM spec. For the current `0.1.0~dev5-2` spec, the tag is
+`rpm-v0.1.0-dev5-2`. After checks pass, the tag run publishes a GitHub
 prerelease with the RPM and its checksum. Bump the spec's Release for a
 new build of the same version.
 

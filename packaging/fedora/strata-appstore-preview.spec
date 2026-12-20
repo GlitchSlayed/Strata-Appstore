@@ -6,7 +6,7 @@
 %global __requires_exclude ^lib(flutter_linux_gtk|gtk_plugin|handy_flutter|handy_window_plugin|screen_retriever_linux_plugin|window_manager_plugin|yaru_window_linux_plugin)\\.so.*$
 Name:           strata-appstore-preview
 Version:        0.1.0~dev5
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Strata Appstore developer preview
 License:        GPL-3.0-only AND LicenseRef-Bundled-ThirdParty
 URL:            https://github.com/GlitchSlayed/Strata-Appstore
