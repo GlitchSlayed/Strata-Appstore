@@ -137,6 +137,7 @@ class _AppDetailsState extends State<AppDetails> {
   @override
   Widget build(BuildContext context) {
     final row = variants.isEmpty ? null : variants[selected];
+    final stale = row?['stale'] == true;
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: theme.hintColor);
     final native =
@@ -176,7 +177,7 @@ class _AppDetailsState extends State<AppDetails> {
                     dimension: 92,
                     child: FittedBox(child: AppIcon(row)),
                   ),
-                  actions: row['installed'] == null
+                  actions: stale || row['installed'] == null
                       ? null
                       : Padding(
                           padding: const EdgeInsets.only(left: 12),
@@ -243,7 +244,10 @@ class _AppDetailsState extends State<AppDetails> {
                                   item['provider'] as String,
                                 ),
                                 item['origin'],
-                                if (item['installed'] == true) 'Installed',
+                                if (item['stale'] == true)
+                                  'Last verified installation'
+                                else if (item['installed'] == true)
+                                  'Installed',
                                 if (item['installed'] == null)
                                   'Installation unknown',
                               ].where((s) => s != '').join('  ·  '),
@@ -271,7 +275,9 @@ class _AppDetailsState extends State<AppDetails> {
                     const SizedBox(height: 14),
                     Text(
                       preview ??
-                          (preparing
+                          (stale
+                              ? 'PackageKit could not recheck this RPM. Showing the last verified version. Package changes are unavailable until a successful refresh.'
+                              : preparing
                               ? 'Checking the selected source…'
                               : native && row['provider'] == 'system'
                               ? 'Supported Fedora installs can be applied after review. RPM updates and removals are review-only.'
@@ -293,7 +299,11 @@ class _AppDetailsState extends State<AppDetails> {
                       ('AppStream source ID', row['metadata_id']),
                       ('Backend', row['backend']),
                       ('License', row['license']),
-                      ('Known update', row['update']),
+                      (
+                        stale ? 'Last known update' : 'Known update',
+                        row['update'],
+                      ),
+                      ('Update package ID', row['update_package_id']),
                       if (row['size'] != null)
                         (
                           'Installed size',

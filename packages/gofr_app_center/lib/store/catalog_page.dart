@@ -184,12 +184,16 @@ class _CatalogPageState extends State<CatalogPage> {
       final name = provider == 'system' ? 'PackageKit' : 'Flatpak';
       final state = status?['update_state'];
       if (state == 'unavailable') {
-        labels.add('$name updates unavailable');
+        labels.add(
+          provider == 'system'
+              ? 'PackageKit updates unavailable; cached RPM results may be shown'
+              : 'Flatpak updates unavailable',
+        );
       } else if (state == 'complete' || state == 'partial') {
         final apps = status?['app_updates'] as int? ?? 0;
         final other = status?['other_updates'] as int? ?? 0;
         final kind = provider == 'flatpak' ? 'runtime' : 'other package';
-        final warning = state == 'partial' ? ' (some sources unavailable)' : '';
+        final warning = state == 'partial' ? ' (incomplete results)' : '';
         labels.add('$name: $apps app, $other $kind$warning');
       } else {
         labels.add('$name not checked yet');

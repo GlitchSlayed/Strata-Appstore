@@ -155,6 +155,44 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.preview(RPM.group, RPM.key, "install")
 
+    def test_rpm_outage_preserves_verified_rows_only_and_blocks_review(self):
+        available = dataclasses.replace(RPM, component="org.example.Other",
+                                        package="other", installed=False, version="", update=None,
+                                        package_id="")
+        updated = dataclasses.replace(RPM, update_package_id="gnome-calculator;47;x86_64;updates")
+        self.db.replace("system", [updated, available], "","dnf5", gc.UpdateCheck("complete", 1, 0))
+        unknown = dataclasses.replace(RPM, installed=None, version="", update=None, package_id="")
+        self.db.replace("system", [unknown, dataclasses.replace(available, installed=None)],
+                        warning="PackageKit returned no packages", inventory_available=False)
+        saved = next(r for r in self.db.details(RPM.group) if r["provider"] == "system")
+        self.assertEqual((saved["installed"], saved["stale"], saved["update_package_id"]),
+                         (True, True, updated.update_package_id))
+        self.assertIsNone(self.db.details(available.group)[0]["installed"])
+        self.assertEqual(self.db.status()[-1]["update_state"], "unavailable")
+        self.assertEqual(self.db.status()[-1]["backend"], "dnf5")
+        self.assertTrue(self.db.search(view="updates", provider="system")["rows"])
+        with self.assertRaisesRegex(ValueError, "Verify current"):
+            self.db.preview(RPM.group, saved["variant"], "remove")
+        tx = gc.transaction_module()
+        with self.assertRaisesRegex(tx.Rejected, "could not recheck"):
+            tx.Selection.from_snapshot(RPM.group, saved["variant"], "remove", [saved])
+        # Completely missing AppStream metadata still leaves last-known Browse entries.
+        self.db.replace("system", [], warning="AppStream unreadable", inventory_available=False)
+        self.assertTrue(self.db.search("other", provider="system")["rows"])
+        # A successful zero-update check replaces the stale state, rather than
+        # allowing an old diagnosis to dominate recovered native data.
+        self.db.replace("system", [dataclasses.replace(RPM, update=None), available], "",
+                        "dnf5", gc.UpdateCheck("complete", 0, 0), inventory_available=True)
+        self.assertFalse(self.db.search(view="updates", provider="system")["rows"])
+        self.assertFalse(self.db.details(RPM.group)[0]["stale"])
+        self.assertEqual(self.db.status()[-1]["update_state"], "complete")
+
+    def test_multiversion_rpm_identities_do_not_collide(self):
+        old = dataclasses.replace(RPM, version="45", package_id="gnome-calculator;45;x86_64;installed")
+        self.db.replace("system", [RPM, old])
+        identities = {r["package_id"] for r in self.db.details(RPM.group) if r["provider"] == "system"}
+        self.assertEqual(identities, {RPM.package_id, old.package_id})
+
     def test_refresh_does_not_block_search_or_duplicate_calls(self):
         gate, done = threading.Event(), threading.Event()
         def provider(updates):
@@ -206,8 +244,9 @@ def fake_pk(*, locked=False, roles=32 | 512, filters=4, backend="dnf5"):
         package.get_name.return_value = RPM.package
         package.get_version.return_value = version
         package.get_arch.return_value = "x86_64"
-        package.get_id.return_value = RPM.package_id
-        package.get_info.return_value = 1
+        package.get_id.return_value = (RPM.package_id if version == "46"
+                                       else "gnome-calculator;47;x86_64;updates")
+        package.get_info.return_value = 1 if version == "46" else 3
         result = method.return_value
         result.get_package_array.return_value = [package]
         result.get_error_code.return_value = None
@@ -231,6 +270,7 @@ class ProviderTests(unittest.TestCase):
         rows, warning, backend = gc.system_sources(updates=True, listing=data, inventory=lookup)
         self.assertEqual((rows[0].version, rows[0].update, warning, backend), ("46","47","","dnf5"))
         self.assertFalse(rows[1].installed)
+        self.assertEqual(rows[0].update_package_id, "gnome-calculator;47;x86_64;updates")
 
     def test_capability_and_busy_do_not_fall_back_to_dnf(self):
         for pk in (fake_pk(locked=True), fake_pk(roles=0)):
@@ -264,6 +304,23 @@ class ProviderTests(unittest.TestCase):
                 inventory=lambda **kwargs: gc.packagekit_inventory(pk, **kwargs))
             self.assertIsNone(rows[0].installed)
             self.assertIn("Installation state unknown", warning)
+
+    def test_packagekit_conflicting_update_origins_are_not_chosen_arbitrarily(self):
+        pk = fake_pk()
+        actual = pk.Client.new().get_updates.return_value.get_package_array.return_value[0]
+        alternate = Mock()
+        alternate.get_id.return_value = "gnome-calculator;47;x86_64;third-party"
+        alternate.get_name.return_value = RPM.package
+        alternate.get_arch.return_value = "x86_64"
+        alternate.get_version.return_value = "47"
+        alternate.get_info.return_value = 3
+        pk.Client.new().get_updates.return_value.get_package_array.return_value = [actual, alternate]
+        read = gc.system_sources(updates=True, listing=lambda: [RPM],
+                                 inventory=lambda **kwargs: gc.packagekit_inventory(pk, **kwargs))
+        self.assertTrue(read.rows[0].installed)
+        self.assertFalse(read.rows[0].update_package_id)
+        self.assertIsNone(read.rows[0].update)
+        self.assertIn("ambiguous", read.updates.warning)
 
     def test_packagekit_failures_are_not_not_installed(self):
         pk = fake_pk()

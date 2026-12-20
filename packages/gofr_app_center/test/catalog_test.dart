@@ -19,6 +19,7 @@ class Fixture extends Catalog {
     this.transactionEnabled = false,
     this.transactionExecutable = true,
     this.ttl = 90,
+    this.rpmStale = false,
   }) {
     if (transactionEnabled) transactionProviders = {'system', 'flatpak'};
     ready = true;
@@ -33,7 +34,7 @@ class Fixture extends Catalog {
     ];
   }
 
-  final bool transactionEnabled, transactionExecutable;
+  final bool transactionEnabled, transactionExecutable, rpmStale;
   final int ttl;
   final operations = <String>[];
   final sent = <RecordMap>[];
@@ -124,6 +125,7 @@ class Fixture extends Catalog {
                 'scope': flat ? 'user' : 'system:x86_64',
                 'package': flat ? 'app/org.gimp.GIMP/x86_64/stable' : 'gimp',
                 'installed': !flat,
+                'stale': !flat && rpmStale,
                 'version': '',
                 'backend': flat ? 'libflatpak' : 'dnf5',
                 'variant': flat ? 'flat' : 'system',
@@ -458,6 +460,25 @@ void main() {
     expect(find.byKey(confirmKey), findsNothing);
     expect(fixture.operations.contains('confirm_transaction'), isFalse);
   });
+
+  testWidgets(
+    'stale RPM state is labeled and blocks review without blocking Flatpak',
+    (tester) async {
+      final (_, fixture) = await open(
+        tester,
+        sample: Fixture(transactionEnabled: true, rpmStale: true),
+      );
+      await tester.tap(find.text('GIMP'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Last verified installation'), findsOneWidget);
+      expect(find.text('Review removal'), findsNothing);
+      expect(find.text('Review update'), findsNothing);
+      expect(fixture.operations.contains('plan_transaction'), isFalse);
+      await tester.tap(find.textContaining('flathub'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review install'), findsOneWidget);
+    },
+  );
 
   testWidgets('expired review removes confirmation without changing software', (
     tester,

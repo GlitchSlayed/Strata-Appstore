@@ -126,6 +126,8 @@ class Source:
     backend: str = ""
     size: Optional[int] = None
     package_id: str = ""
+    update_package_id: str = ""
+    stale: bool = False
     commit: str = ""
     metadata_id: str = ""
     screenshots: tuple[Screenshot, ...] = ()
@@ -135,6 +137,8 @@ class Source:
         # A variant is not just an application ID. Flatpak name, branch,
         # architecture, scope and remote remain independent down to review.
         parts = (self.provider, self.scope, self.origin, self.package, self.component)
+        if self.provider == "system" and self.package_id:
+            parts += (self.package_id,)
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     @property
@@ -164,6 +168,7 @@ class ProviderRead:
     warning: str
     backend: str
     updates: UpdateCheck | None = None
+    inventory_available: bool | None = None
 
     def __iter__(self):
         return iter((self.rows, self.warning, self.backend))
@@ -207,9 +212,44 @@ class Catalog:
     def close(self):
         self.db.close()
 
-    def replace(self, provider, entries: Iterable[Source], warning="", backend="", updates=None):
+    def _stale_system(self, entries):
+        # An AppStream entry is not proof of installation. Keep the exact last
+        # verified RPM on a matching metadata record, visibly stale.
+        old = {}
+        statement = "SELECT details FROM sources WHERE provider='system'"
+        if entries:
+            statement += " AND installed=1"
+        for row in self.db.execute(statement):
+            stored = json.loads(row[0])
+            pictures = tuple(Screenshot(**picture) for picture in stored.pop("screenshots", []))
+            prior = Source(**stored, screenshots=pictures)
+            old.setdefault((prior.component, prior.package, prior.origin, prior.metadata_id), []).append(prior)
+        if not entries:
+            for items in old.values():
+                for prior in items:
+                    yield dataclasses.replace(prior, stale=prior.installed is True,
+                                              installed=True if prior.installed is True else None)
+            return
+        for entry in entries:
+            key = (entry.component, entry.package, entry.origin, entry.metadata_id)
+            if key not in old:
+                yield entry
+                continue
+            for prior in old[key]:
+                yield dataclasses.replace(
+                    entry, installed=True, stale=True, backend=prior.backend, scope=prior.scope,
+                    package_id=prior.package_id, version=prior.version, update=prior.update,
+                    update_package_id=prior.update_package_id)
+
+    def replace(self, provider, entries: Iterable[Source], warning="", backend="", updates=None,
+                *, inventory_available=None):
         # One transaction per complete source. Queries use the old WAL
         # snapshot until both content and search data are ready to swap.
+        if provider == "system" and inventory_available is False:
+            entries = self._stale_system(list(entries))
+            previous = self.db.execute("SELECT backend FROM status WHERE provider='system'").fetchone()
+            backend = backend or (previous[0] if previous else "")
+            updates = updates or UpdateCheck("unavailable", warning=warning)
         previous_updates = {
             row["variant"]: json.loads(row["details"])
             for row in self.db.execute(
@@ -222,7 +262,8 @@ class Catalog:
             if (old and entry.installed and not entry.update
                     and (updates is None or not updates.verified(entry.scope))
                     and all(getattr(entry, k) == old.get(k) for k in ("version", "commit", "package_id"))):
-                entry = dataclasses.replace(entry, update=old["update"])
+                entry = dataclasses.replace(
+                    entry, update=old["update"], update_package_id=old.get("update_package_id", ""))
             rows[entry.key] = entry
         if any(row.provider != provider for row in rows.values()):
             raise ValueError("Provider ownership mismatch")
@@ -361,7 +402,7 @@ class Catalog:
         # This separate browse-only operation describes a target, never
         # granting a transaction ticket or inferring a shell command.
         item = next((r for r in self.details(app) if r["variant"] == variant), None)
-        if not item or item["installed"] is None:
+        if not item or item["installed"] is None or item.get("stale"):
             raise ValueError("Verify current source and installation state first")
         if action not in (["remove"] + (["update"] if item["update"] else [])
                           if item["installed"] else ["install"]):
@@ -440,12 +481,49 @@ def native_appstream(pool=None):
                              origin=component.get_origin() or "")
 
 
+class InventoryUnavailable(RuntimeError):
+    def __init__(self, message, backend):
+        super().__init__(message)
+        self.backend = backend
+
+
+def packagekit_identity(package):
+    """Read an exact libpackagekit ID, not an inferred version or repo."""
+    package_id = package.get_id() or ""
+    fields = package_id.split(";")
+    if (len(fields) != 4 or not all(fields[:3]) or len(package_id) > 600
+            or any(ord(char) < 32 for char in package_id)
+            or fields[:3] != [package.get_name(), package.get_version(), package.get_arch()]):
+        raise RuntimeError("PackageKit returned an incomplete package identity")
+    return package_id, fields
+
+
+@contextlib.contextmanager
+def packagekit_read_deadline():
+    from gi.repository import Gio
+    cancel = Gio.Cancellable.new()
+    timer = threading.Timer(20, cancel.cancel)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield cancel
+    finally:
+        timer.cancel()
+
+
 def packagekit_inventory(pk=None, *, updates=False):
+    native = pk is None
+    pk = pk or load_gi("PackageKitGlib")
+    deadline = packagekit_read_deadline() if native else contextlib.nullcontext()
+    with deadline as cancel:
+        return _packagekit_inventory(pk, updates, cancel)
+
+
+def _packagekit_inventory(pk, updates, cancel):
     # libpackagekit-glib uses the distro's active backend. There is no
     # concurrent dnf process and no assumption that every role is implemented.
-    pk = pk or load_gi("PackageKitGlib")
     control = pk.Control.new()
-    if not control.get_properties(None):
+    if not control.get_properties(cancel):
         raise RuntimeError("PackageKit service unavailable")
     props = control.props
     backend = props.backend_name or "PackageKit"
@@ -467,7 +545,7 @@ def packagekit_inventory(pk=None, *, updates=False):
     client.set_background(True)
     client.set_cache_age(0xffffffff)
     def read(method, flags):
-        result = method(flags, None, lambda *args: None, None)
+        result = method(flags, cancel, lambda *args: None, None)
         error = result.get_error_code()
         if error is not None:
             raise RuntimeError(error.get_details() or "PackageKit query failed")
@@ -477,18 +555,31 @@ def packagekit_inventory(pk=None, *, updates=False):
     by_name = {}
     records = read(client.get_packages, installed_filter)
     if not records:
-        raise RuntimeError(f"PackageKit ({backend}) returned an empty installed-package inventory")
+        raise InventoryUnavailable(
+            f"PackageKit ({backend}) returned an empty installed-package inventory", backend)
+    seen = set()
     for package in records:
         if package.get_info() != pk.InfoEnum.INSTALLED:
             raise RuntimeError(f"PackageKit ({backend}) returned unverified installed-package state")
-        by_name.setdefault(package.get_name(), []).append(package)
+        package_id, fields = packagekit_identity(package)
+        if package_id not in seen:
+            by_name.setdefault(fields[0], []).append(package)
+            seen.add(package_id)
     available = {}
     warning = ""
     if updates:
         if supports(pk.RoleEnum.GET_UPDATES):
             try:
+                choices = {}
                 for p in read(client.get_updates, 0):
-                    available[p.get_name(), p.get_arch()] = p.get_version()
+                    package_id, (name, _, arch, repo) = packagekit_identity(p)
+                    if not repo or p.get_info() == pk.InfoEnum.INSTALLED:
+                        raise RuntimeError("PackageKit returned an invalid update identity")
+                    choices.setdefault((name, arch), set()).add(package_id)
+                available = {key: next(iter(matches)) for key, matches in choices.items()
+                             if len(matches) == 1}
+                if len(available) != len(choices):
+                    warning = "Some RPM update candidates were ambiguous and were omitted."
             except Exception as exc:
                 warning = "Updates unavailable: " + str(exc)
         else:
@@ -497,15 +588,21 @@ def packagekit_inventory(pk=None, *, updates=False):
 
 
 def system_sources(*, updates=False, listing=native_appstream, inventory=packagekit_inventory):
-    entries = list(listing())
-    if not entries:
-        warning = "No packaged desktop apps in the local AppStream catalog."
-        return ProviderRead([], warning, "", UpdateCheck("unavailable", warning=warning) if updates else None)
+    try:
+        entries = list(listing())
+        if not entries:
+            raise RuntimeError("No packaged desktop apps in the local AppStream catalog.")
+    except Exception as exc:
+        warning = "AppStream metadata unavailable: " + str(exc)
+        return ProviderRead([], warning, "", UpdateCheck("unavailable", warning=warning) if updates else None,
+                            inventory_available=False)
     try:
         backend, installed, available, warning = inventory(updates=updates)
     except Exception as exc:
         warning = "Installation state unknown: " + str(exc)
-        return ProviderRead(entries, warning, "", UpdateCheck("unavailable", warning=warning) if updates else None)
+        return ProviderRead(entries, warning, getattr(exc, "backend", ""),
+                            UpdateCheck("unavailable", warning=warning) if updates else None,
+                            inventory_available=False)
     result = []
     for item in entries:
         packages = installed.get(item.package, [])
@@ -515,19 +612,24 @@ def system_sources(*, updates=False, listing=native_appstream, inventory=package
         # Keep the exact PackageKit ID for review. Avoid presenting an arbitrary
         # multilib architecture as the sole installed copy.
         for p in packages:
+            candidate = available.get((p.get_name(), p.get_arch()), "")
+            version = candidate.split(";")[1] if candidate else None
+            if version == p.get_version():
+                candidate, version = "", None
             result.append(dataclasses.replace(
-                item, installed=True, version=p.get_version() or "", backend=backend,
-                scope="system:" + (p.get_arch() or "unknown"), package_id=p.get_id(),
-                update=available.get((p.get_name(), p.get_arch()))))
+                item, installed=True, version=p.get_version(), backend=backend,
+                scope="system:" + p.get_arch(), package_id=p.get_id(),
+                update=version, update_package_id=candidate))
     check = None
     if updates:
-        if warning:
+        if warning and not available:
             check = UpdateCheck("unavailable", warning=warning)
         else:
             keys = {(item.package, item.scope.removeprefix("system:"))
                     for item in result if item.update}
-            check = UpdateCheck("complete", len(keys), len(set(available) - keys))
-    return ProviderRead(result, warning, backend, check)
+            check = UpdateCheck("partial" if warning else "complete", len(keys),
+                                len(set(available) - keys), warning)
+    return ProviderRead(result, warning, backend, check, inventory_available=True)
 
 
 def flatpak_catalog(path, scope, origin, arch):
@@ -871,7 +973,8 @@ class Bridge:
                     rows, warning, backend = read
                     collected = time.perf_counter()
                     changed = db.replace(provider, rows, warning[:600], backend,
-                                         updates=getattr(read, "updates", None))
+                                         updates=getattr(read, "updates", None),
+                                         inventory_available=getattr(read, "inventory_available", None))
                     result = {"count": len(rows), "read_ms": round((collected-started)*1000, 3),
                               "index_ms": round((time.perf_counter()-collected)*1000, 3),
                               "reused_index": not changed}

@@ -86,6 +86,7 @@ class Selection:
     version: str
     update: str | None
     commit: str
+    update_package_id: str = ""
 
     @classmethod
     def from_snapshot(cls, app, variant, action, rows):
@@ -96,13 +97,16 @@ class Selection:
         row = next((r for r in rows if r["variant"] == variant), None)
         if row is None:
             raise changed()
+        if row.get("stale"):
+            raise unavailable("PackageKit could not recheck this RPM. Refresh its source before reviewing changes.")
         if row["provider"] not in {"system", "flatpak"} or type(row["installed"]) is not bool:
             raise unavailable("The installation state or package source is unknown.")
         if row["installed"] == (action == "install"):
             raise changed()
         return cls(app, variant, action, row["provider"], row["name"], row["package"],
                    row["package_id"], row["origin"], row["scope"], row["installed"],
-                   row["version"], row["update"], row.get("commit", ""))
+                   row["version"], row["update"], row.get("commit", ""),
+                   row.get("update_package_id", ""))
 
 
 @dataclasses.dataclass(frozen=True, order=True, slots=True)
@@ -351,7 +355,8 @@ class PackageKit:
             parts = _rpm_id(p.get_id())
             if parts[0] != selection.package or parts[2] not in arch or parts[3] not in repos:
                 continue
-            if exact and (parts[1] == exact[1] or selection.update and parts[1] != selection.update):
+            if exact and (parts[1] == exact[1] or selection.update and parts[1] != selection.update
+                          or selection.update_package_id and p.get_id() != selection.update_package_id):
                 continue
             eligible.add(p.get_id())
         if len(eligible) != 1:
