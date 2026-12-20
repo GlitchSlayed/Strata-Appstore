@@ -19,3 +19,9 @@ the portable Linux preview bundle. Fedora desktop and package transaction
 verification still requires a real Fedora session.
 
 See [build and verification](GOFR.md) and [experimental transactions](GOFR-transactions.md).
+
+
+The Fedora 45 x86-64 RPM job packages the same verified Linux build. The
+`strata-appstore-fedora-45-x86_64` artifact contains the RPM and its checksum.
+A matching `rpm-v*` tag publishes a prerelease after the Fedora job passes.
+See [Fedora preview packaging](FEDORA-PREVIEW.md).

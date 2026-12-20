@@ -10,20 +10,36 @@ Use the Linux bundle artifact from the successful [App Store CI run](https://git
 
 No Appstore installation or repository change is required to use the portable build. Fedora RPM discovery still needs the official DNF5 daemon and its matching Fedora authorization policy. Normal launches offer reviewed changes for supported sources, not automatic package changes. The Fedora RPM is an unsigned development package, not an official Fedora build. Use the portable bundle if your existing verification policy does not trust it. Keep that policy unchanged.
 
-## Package the same CI build
+## Build or publish the Fedora RPM
 
-From the exact source checkout that produced the CI artifact:
+The App Store CI workflow builds the Fedora 45 x86-64 RPM from the Linux
+bundle verified earlier in the same run. The Fedora job checks the RPM
+metadata and payload, installs it in a disposable Fedora container, and
+runs the command-line help and native dependency probe. Download the
+`strata-appstore-fedora-45-x86_64` artifact and run
+`sha256sum -c SHA256SUMS` after extracting it.
+
+Run App Store CI manually with **Run workflow** to build an artifact.
+For publication, push a tag matching the version and release from the
+RPM spec. For the current `0.1.0~dev5-1` spec, the tag is
+`rpm-v0.1.0-dev5-1`. After checks pass, the tag run publishes a GitHub
+prerelease with the RPM and its checksum. Bump the spec's Release for a
+new build of the same version.
+
+To build locally on Fedora 45, use the bundle and the pinned SDK that built it:
 
 ```sh
 top="$(mktemp -d)"
-/usr/bin/python3 tools/stage_fedora_preview.py /path/to/bundle \
-  /path/to/GOFR-App-Center-dev2-Linux-x86_64.tar.xz "$top/SOURCES"
+/usr/bin/python3 tools/stage_fedora_preview.py /path/to/bundle /path/to/flutter "$top/SOURCES"
 rpmbuild --define "_topdir $top" -bb packaging/fedora/strata-appstore-preview.spec
 ```
 
-The packaging script uses the dev.2 archive only for its third-party notices (Flutter 3.50.3 and locked dependencies are unchanged). That immutable archive has SHA-256 `570abe6574c966dec427f52c8dbb4dacf3f308d4692ae65f74338f0251c087e4`. Code, binaries and assets come from the new verified CI build. The package has no installation scriptlets and upgrades an existing `strata-appstore-preview` in place. Its desktop launcher is **Strata Appstore (Preview)**. The application ID and app cache location are unchanged.
-
-Check native dependencies with `/usr/bin/python3 -I bundle/data/gofr_catalog.py --probe` and the runner with `bundle/gofr-app-center --help`. See [GOFR.md](GOFR.md) for runtime requirements and [transaction limits](GOFR-transactions.md) before applying changes.
+The staging script uses the build's Flutter notices and the pinned SDK's
+engine license. The package installs the `strata-appstore-preview` launcher
+and includes its runtime libraries and license notices. For a browse-only
+session, run `strata-appstore-preview --read-only`. See [GOFR.md](GOFR.md)
+for runtime requirements and [transaction limits](GOFR-transactions.md)
+before applying package changes.
 
 ## Archived dev.2
 

@@ -3,8 +3,9 @@ name: App Store CI
 on:
   push:
     branches: [main]
+    tags: ['rpm-v*']
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -119,7 +120,7 @@ jobs:
           SMOKE
 
       - name: Archive the CI preview bundle
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           destination="$RUNNER_TEMP/strata-appstore-ci"
@@ -130,10 +131,141 @@ jobs:
           sha256sum strata-appstore-linux-x86_64.tar.xz > SHA256SUMS
 
       - name: Attach CI artifact to the workflow run
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: strata-appstore-linux-x86_64
           path: ${{ runner.temp }}/strata-appstore-ci
           if-no-files-found: error
           retention-days: 7
+
+
+      - name: Stage the Fedora RPM payload
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/strata-appstore-sdk/flutter"
+          bundle=packages/gofr_app_center/build/linux/x64/release/bundle
+          dest="$RUNNER_TEMP/strata-rpm-source"
+          python3 tools/stage_fedora_preview.py "$bundle" "$sdk" "$dest"
+          cd "$dest"
+          sha256sum strata-appstore-rpm-source.tar.xz > SHA256SUMS
+
+      - name: Attach the RPM build input
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: strata-appstore-rpm-source
+          path: ${{ runner.temp }}/strata-rpm-source
+          if-no-files-found: error
+          retention-days: 1
+
+  fedora-rpm:
+    name: Fedora 45 x86_64 RPM
+    needs: linux
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    container: fedora:45
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Fedora build tools
+        run: dnf -y install git rpm-build redhat-rpm-config cpio desktop-file-utils
+
+      - name: Check out the same source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Download the verified Linux payload
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: strata-appstore-rpm-source
+          path: ${{ runner.temp }}/strata-rpm-source
+
+      - name: Build and check the Fedora RPM
+        run: |
+          set -euo pipefail
+          top="$RUNNER_TEMP/strata-rpmbuild"
+          distribution="$RUNNER_TEMP/strata-fedora"
+          mkdir -p "$top/SOURCES" "$distribution"
+          (
+            cd "$RUNNER_TEMP/strata-rpm-source"
+            sha256sum --check SHA256SUMS
+            cp strata-appstore-rpm-source.tar.xz "$top/SOURCES/"
+          )
+          spec=packaging/fedora/strata-appstore-preview.spec
+          rpmbuild --define "_topdir $top" -bb "$spec"
+          shopt -s nullglob
+          packages=("$top"/RPMS/x86_64/strata-appstore-preview-*.fc45.x86_64.rpm)
+          test "${#packages[@]}" -eq 1
+          rpm_file="${packages[0]}"
+          rpm -qip "$rpm_file"
+          test "$(rpm -qp --qf '%{ARCH}' "$rpm_file")" = x86_64
+          test -z "$(rpm -qp --scripts "$rpm_file")"
+          requirements="$(rpm -qpR "$rpm_file")"
+          grep -Fqx 'dnf5daemon-server >= 5.4.8' <<< "$requirements"
+          if grep -Eq '^lib(flutter_linux_gtk|gtk_plugin|handy_flutter|handy_window_plugin|screen_retriever_linux_plugin|window_manager_plugin|yaru_window_linux_plugin)\.so' <<< "$requirements"; then
+            echo 'The RPM requires one of its private bundled libraries.' >&2
+            exit 1
+          fi
+          extracted="$top/extracted"
+          mkdir "$extracted"
+          (
+            cd "$extracted"
+            rpm2cpio "$rpm_file" | cpio --extract --make-directories --quiet
+          )
+          bundle="$extracted/usr/libexec/strata-appstore-preview"
+          test -x "$bundle/gofr-app-center"
+          test -f "$bundle/data/gofr_dnf5.py"
+          test -s "$bundle/data/third-party/Flutter-NOTICES"
+          desktop-file-validate "$extracted"/usr/share/applications/*.desktop
+          dnf -y install "$rpm_file"
+          strata-appstore-preview --help
+          /usr/bin/python3 -I /usr/libexec/strata-appstore-preview/data/gofr_catalog.py --probe
+          version="$(rpm -qp --qf '%{VERSION}' "$rpm_file")"
+          release="$(rpm -qp --qf '%{RELEASE}' "$rpm_file")"
+          expected_tag="rpm-v${version//~/-}-${release%.fc45}"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            echo "Release tag must match the RPM: $expected_tag" >&2
+            exit 1
+          fi
+          cp "$rpm_file" "$distribution/"
+          cd "$distribution"
+          sha256sum ./*.rpm > SHA256SUMS
+
+      - name: Attach the Fedora RPM and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: strata-appstore-fedora-45-x86_64
+          path: ${{ runner.temp }}/strata-fedora
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-rpm:
+    name: Publish the tagged RPM preview
+    needs: fedora-rpm
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the checked Fedora package
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: strata-appstore-fedora-45-x86_64
+          path: ${{ runner.temp }}/strata-fedora
+
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/strata-fedora"
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --prerelease --title "Strata Appstore Fedora preview $GITHUB_REF_NAME" \
+            --notes 'Unsigned Fedora 45 x86-64 preview. SHA256SUMS accompanies the RPM.' \
+            ./*.rpm SHA256SUMS
