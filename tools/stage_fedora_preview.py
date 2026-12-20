@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Stage the verified Flutter Linux build for Fedora rpmbuild."""
 from argparse import ArgumentParser
+import gzip
 from pathlib import Path
 import shutil
 import tarfile
 import tempfile
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIEW_ARCHIVE = "strata-appstore-rpm-source.tar.xz"
@@ -45,13 +45,18 @@ def main():
         notices.mkdir()
         compressed = app / "bundle/data/flutter_assets/NOTICES.Z"
         try:
-            text = zlib.decompress(compressed.read_bytes())
-        except zlib.error as exc:
+            text = gzip.decompress(compressed.read_bytes())
+        except (OSError, EOFError) as exc:
             parser.error(f"Cannot decompress Flutter license notices: {exc}")
         if not text.strip():
             parser.error("Flutter license notices are empty")
         (notices / "Flutter-NOTICES").write_bytes(text)
         shutil.copyfile(engine_license, notices / "Flutter-engine-LICENSE")
+        engine_notices = (
+            args.flutter_sdk / "bin/cache/artifacts/engine/linux-x64-release/LICENSE.flutter_gtk.md"
+        )
+        if engine_notices.is_file():
+            shutil.copyfile(engine_notices, notices / engine_notices.name)
         shutil.copyfile(ROOT / "LICENSE", app / "LICENSE")
         docs = app / "docs"
         docs.mkdir()
