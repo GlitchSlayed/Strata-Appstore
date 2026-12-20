@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=GOFR App Center
+Name=Strata Appstore
 GenericName=Software Store
-Comment=Browse system packages and Flatpak applications
+Comment=Find and manage system packages and Flatpak applications
 Exec=gofr-app-center
 Icon=io.github.GlitchSlayed.GofrAppCenter
 Terminal=false

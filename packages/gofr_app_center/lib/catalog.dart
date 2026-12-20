@@ -17,11 +17,11 @@ class CatalogRequestError implements Exception {
   String toString() => message;
 }
 
-/// One private, read-only-by-default catalog helper.
+/// One private catalog helper. Package writes always require a reviewed plan.
 class Catalog extends ChangeNotifier {
-  Catalog({this.profile, this.experimentalTransactions = false});
+  Catalog({this.profile, this.readOnly = false});
   final Profile? profile;
-  final bool experimentalTransactions;
+  final bool readOnly;
   Set<String> transactionProviders = const {};
   String? transactionWarning;
   String transactionPhase = 'idle';
@@ -29,7 +29,7 @@ class Catalog extends ChangeNotifier {
   bool confirming = false;
   bool get transactionBusy => transactionPhase != 'idle' || confirming;
   bool supportsTransactionPlan(String provider) =>
-      transactionProviders.contains(provider);
+      !readOnly && transactionProviders.contains(provider);
 
   String sourceName(String source) {
     if (source == 'flatpak') return 'Flatpak';
@@ -39,6 +39,7 @@ class Catalog extends ChangeNotifier {
     return switch (backend?.toString().toLowerCase()) {
       'dnf' ||
       'dnf5' ||
+      'dnf5daemon' ||
       'libdnf' ||
       'libdnf5' ||
       'yum' ||
@@ -85,7 +86,7 @@ class Catalog extends ChangeNotifier {
         '-I',
         bridge.path,
         '--serve',
-        if (experimentalTransactions) '--experimental-transactions',
+        if (readOnly) '--read-only',
       ]);
       if (_closed) {
         worker.kill();
@@ -196,7 +197,7 @@ class Catalog extends ChangeNotifier {
   }
 
   Future<RecordMap> confirmTransaction(String ticket) async {
-    if (confirming || transactionProviders.isEmpty) {
+    if (readOnly || confirming || transactionProviders.isEmpty) {
       throw const CatalogRequestError(
         'Another review is active or package operations are disabled.',
       );

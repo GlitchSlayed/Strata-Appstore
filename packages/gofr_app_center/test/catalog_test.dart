@@ -15,6 +15,7 @@ import 'package:yaru/yaru.dart';
 
 class Fixture extends Catalog {
   Fixture({
+    super.readOnly,
     this.transactionEnabled = false,
     this.transactionExecutable = true,
     this.ttl = 90,
@@ -450,6 +451,27 @@ void main() {
     expect(find.textContaining('plan has expired'), findsOneWidget);
     expect(fixture.operations.contains('confirm_transaction'), isFalse);
   });
+
+  test(
+    'normal launch accepts providers; explicit read-only refuses apply',
+    () async {
+      final normal = Fixture(transactionEnabled: true);
+      addTearDown(normal.dispose);
+      expect(normal.readOnly, isFalse);
+      expect(normal.supportsTransactionPlan('system'), isTrue);
+      expect(normal.supportsTransactionPlan('flatpak'), isTrue);
+
+      final readOnly = Fixture(readOnly: true, transactionEnabled: true);
+      addTearDown(readOnly.dispose);
+      expect(readOnly.supportsTransactionPlan('system'), isFalse);
+      expect(readOnly.supportsTransactionPlan('flatpak'), isFalse);
+      await expectLater(
+        readOnly.confirmTransaction(Fixture.fakeTicket),
+        throwsA(isA<CatalogRequestError>()),
+      );
+      expect(readOnly.operations, isEmpty);
+    },
+  );
 
   test('reuse only complete recent snapshots, recognize enrolled backends', () {
     final c = Fixture();

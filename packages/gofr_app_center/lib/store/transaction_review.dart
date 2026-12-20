@@ -109,7 +109,7 @@ class _TransactionReviewState extends State<TransactionReview> {
       if (mounted)
         setState(() {
           applying = false;
-          outcome = 'The preview could not protect this window during an operation. No request was sent.';
+          outcome = 'The app could not protect this window during an operation. No request was sent.';
         });
       return;
     }

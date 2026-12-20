@@ -133,7 +133,7 @@ class CatalogTests(unittest.TestCase):
         ready, result, denied, status = map(json.loads, proc.stdout.splitlines())
         self.assertEqual(ready["event"], "ready")
         self.assertEqual(result["data"]["rows"], [])
-        self.assertIn("read-only", denied["error"])
+        self.assertIn("require a reviewed plan", denied["error"])
         self.assertFalse(status["data"]["busy"])
 
 

@@ -553,9 +553,11 @@ class _Sources extends StatelessWidget {
       const SizedBox(height: 24),
       if (catalog.transactionWarning case final String warning) Text(warning),
       Text(
-        catalog.transactionProviders.isEmpty
-            ? 'Read-only launch. Missing metadata is not downloaded automatically.'
-            : 'Experimental package reviews are on. No app is changed until you visibly approve a native plan.',
+        catalog.readOnly
+            ? 'Read-only launch. No package changes can be applied.'
+            : catalog.transactionProviders.isEmpty
+            ? 'No package operation providers are available. You can still browse the catalog.'
+            : 'Installed software only changes after you review and confirm a supported package action.',
       ),
     ],
   );

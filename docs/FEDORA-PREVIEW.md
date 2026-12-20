@@ -1,43 +1,30 @@
-# Fedora 45 x86-64 preview
+# Strata Appstore · Fedora 45 x86-64 preview
 
-Start with the portable developer-preview archive if you just want to see the
-UI. Extract it, then run the executable inside the bundle as a normal user:
+Use the Linux bundle artifact from the successful [App Store CI run](https://github.com/GlitchSlayed/Strata-Appstore/actions/workflows/app-store-ci.yml) for your source commit. Extract the artifact ZIP, verify the tarball with `sha256sum -c SHA256SUMS`, and extract the tarball. Run this as a normal user:
 
 ```sh
-./GOFR-App-Center/bundle/gofr-app-center
+./bundle/gofr-app-center
+# Optional: disable all package actions for this session.
+./bundle/gofr-app-center --read-only
 ```
 
-No install or repository change is needed to try it. This launch is read-only.
-The unsigned Fedora RPM is an optional developer package, not an official
-Fedora build or a GitHub Release. If your system does not trust the RPM, use
-the portable bundle. Keep your package verification policy unchanged.
+No installation or repository change is required. Normal launches offer reviewed changes for supported sources, not automatic package changes. The Fedora RPM is an unsigned development package, not an official Fedora build. Use the portable bundle if your existing verification policy does not trust it. Keep that policy unchanged.
 
-The dev.2 binaries use Flutter 3.50.3 and the source at
-[67266fda](https://github.com/GlitchSlayed/Strata-Appstore/commit/67266fda1c391bebb4ab4bca8eda52033048fb78).
-The RPM wraps the same portable executable and resources; it does not run any
-install scriptlets or enable experimental transactions. Its desktop launcher
-is **Strata App Store (Preview)**. Verify the extracted runner with `--help`
-and the native dependency probe before starting it. See [GOFR.md](GOFR.md)
-for runtime requirements and [experimental transactions](GOFR-transactions.md)
-for limitations.
+## Package the same CI build
 
-The dev.2 portable archive used for this package:
-
-- Filename: `GOFR-App-Center-dev2-Linux-x86_64.tar.xz`
-- SHA-256: `570abe6574c966dec427f52c8dbb4dacf3f308d4692ae65f74338f0251c087e4`
-
-For an unprivileged build on Fedora 45 with the RPM build tools already
-available, copy that exact archive into the RPM tree and build the packaged
-preview. This command does not install it:
+From the exact source checkout that produced the CI artifact:
 
 ```sh
 top="$(mktemp -d)"
-mkdir -p "$top/SOURCES"
-cp GOFR-App-Center-dev2-Linux-x86_64.tar.xz "$top/SOURCES/"
+/usr/bin/python3 tools/stage_fedora_preview.py /path/to/bundle \
+  /path/to/GOFR-App-Center-dev2-Linux-x86_64.tar.xz "$top/SOURCES"
 rpmbuild --define "_topdir $top" -bb packaging/fedora/strata-appstore-preview.spec
 ```
 
-What was verified on Fedora 45: x86-64 dynamic linkage, command-line help,
-all three GObject dependencies, desktop entry syntax, exact runtime files
-after RPM extraction, and absence of install scriptlets. A live GUI session
-and native package changes were not part of this smoke test.
+The packaging script uses the dev.2 archive only for its third-party notices (Flutter 3.50.3 and locked dependencies are unchanged). That immutable archive has SHA-256 `570abe6574c966dec427f52c8dbb4dacf3f308d4692ae65f74338f0251c087e4`. Code, binaries and assets come from the new verified CI build. The package has no installation scriptlets and upgrades an existing `strata-appstore-preview` in place. Its desktop launcher is **Strata Appstore (Preview)**. The application ID and app cache location are unchanged.
+
+Check native dependencies with `/usr/bin/python3 -I bundle/data/gofr_catalog.py --probe` and the runner with `bundle/gofr-app-center --help`. See [GOFR.md](GOFR.md) for runtime requirements and [transaction limits](GOFR-transactions.md) before applying changes.
+
+## Archived dev.2
+
+Dev.2 binaries were built from [67266fda](https://github.com/GlitchSlayed/Strata-Appstore/commit/67266fda1c391bebb4ab4bca8eda52033048fb78) and launch read-only by default. The historical packaging instructions are at [4b17494](https://github.com/GlitchSlayed/Strata-Appstore/blob/4b17494af627c159f7df9092211cf6c84ba009d7/docs/FEDORA-PREVIEW.md). Do not package those executables as dev.3.

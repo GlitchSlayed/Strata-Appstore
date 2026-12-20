@@ -4,27 +4,28 @@
 %global __provides_exclude_from ^%{_libexecdir}/strata-appstore-preview/.*
 %global __requires_exclude ^libflutter_linux_gtk\\.so.*$
 Name:           strata-appstore-preview
-Version:        0.1.0~dev2
+Version:        0.1.0~dev3
 Release:        1%{?dist}
-Summary:        Strata App Store developer preview
+Summary:        Strata Appstore developer preview
 License:        GPL-3.0-only AND LicenseRef-Bundled-ThirdParty
 URL:            https://github.com/GlitchSlayed/Strata-Appstore
-Source0:        GOFR-App-Center-dev2-Linux-x86_64.tar.xz
+Source0:        Strata-Appstore-dev3-Linux-x86_64.tar.xz
 ExclusiveArch:  x86_64
 Requires:       python3
 Requires:       python3-gobject-base
 Requires:       appstream
 Requires:       PackageKit
 Requires:       PackageKit-glib
+Requires:       dnf5daemon-server
 Requires:       flatpak-libs
 
 %description
 A Fedora app store preview based on Ubuntu App Center using AppStream,
-PackageKit and Flatpak. Read-only by default. The bundled Flutter and
+PackageKit, DNF5 and Flatpak. Package changes require review. The bundled Flutter and
 dependency notices are installed alongside the application.
 
 %prep
-%setup -q -n GOFR-App-Center
+%setup -q -n Strata-Appstore
 
 %build
 # The Flutter AOT application is precompiled in Source0.
@@ -40,7 +41,7 @@ exec /usr/libexec/strata-appstore-preview/gofr-app-center "$@"
 EOF
 chmod 0755 %{buildroot}%{_bindir}/strata-appstore-preview
 install -d %{buildroot}%{_datadir}/applications
-sed -e 's/^Name=.*/Name=Strata App Store (Preview)/' \
+sed -e 's/^Name=.*/Name=Strata Appstore (Preview)/' \
     -e 's/^Exec=.*/Exec=strata-appstore-preview/' \
     bundle/share/applications/io.github.GlitchSlayed.GofrAppCenter.desktop \
     > %{buildroot}%{_datadir}/applications/io.github.GlitchSlayed.GofrAppCenter.desktop

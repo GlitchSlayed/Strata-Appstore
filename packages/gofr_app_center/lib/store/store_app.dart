@@ -91,7 +91,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
       child: YaruTheme(
         data: widget.themeData,
         builder: (context, yaru, child) => MaterialApp(
-          title: 'GOFR App Center',
+          title: 'Strata Appstore',
           theme: yaru.theme.customize(locale: locale),
           darkTheme: yaru.darkTheme.customize(locale: locale),
           highContrastTheme: yaruHighContrastLight.customize(
@@ -154,7 +154,7 @@ class _StoreAppHome extends StatelessWidget {
           minPageSize: kCardSizeWide.width + (kPagePadding * 2),
         ),
         appBar: YaruWindowTitleBar(
-          title: const Text('GOFR App Center'),
+          title: const Text('Strata Appstore'),
           border: BorderSide.none,
           backgroundColor: YaruMasterDetailTheme.of(context).sideBarColor,
         ),

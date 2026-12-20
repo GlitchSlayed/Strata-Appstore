@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """No test in this module uses GI, a system bus, native services or packages."""
 from collections import deque
+from contextlib import redirect_stdout
 import dataclasses
+import io
 import json
 from pathlib import Path
 import queue
@@ -11,7 +13,7 @@ import tempfile
 import threading
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "native"))
@@ -36,6 +38,55 @@ def cancellable():
 
 
 GIO = NS(Cancellable=NS(new=cancellable))
+
+
+class StartupTests(unittest.TestCase):
+    def run_helper(self, flags=(), *, uid=1000):
+        # Test the real launcher defaults against fake adapters. No GI package
+        # library or native daemon is loaded, even on machines that have them.
+        adapters = Mock()
+        api = NS(PackageKit=Mock(return_value=adapters.system),
+                 Flatpak=Mock(return_value=adapters.flatpak),
+                 Reviews=tx.Reviews, Rejected=tx.Rejected)
+        source = io.BytesIO()
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(sys, "argv", ["gofr_catalog", "--serve", *flags]),
+            patch.object(sys, "stdin", NS(buffer=source)),
+            patch.object(cat.os, "geteuid", return_value=uid),
+            patch.object(cat.os, "umask"),
+            patch.object(cat, "cache_path", return_value=Path(directory) / "db"),
+            patch.object(cat, "transaction_module", return_value=api) as load,
+            patch.object(cat, "load_gi", side_effect=lambda name: NS(name=name)) as gi,
+            patch.dict(sys.modules, {"gi.repository": NS(Gio=GIO)}),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(cat.main(), 0)
+        return [json.loads(line) for line in output.getvalue().splitlines()], adapters, load, gi
+
+    def test_default_startup_offers_review_but_does_not_plan_or_apply(self):
+        events, adapters, load, gi = self.run_helper()
+        self.assertEqual(events[0]["transaction_providers"], ["flatpak", "system"])
+        self.assertEqual(events[0]["transaction_warning"], "")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(adapters.mock_calls, [])
+        load.assert_called_once()
+        self.assertEqual([call.args[0] for call in gi.call_args_list],
+                         ["PackageKitGlib", "Flatpak"])
+
+    def test_explicit_read_only_and_root_do_not_load_transaction_module(self):
+        for flags, uid in ((("--read-only",), 1000),
+                           (("--experimental-transactions", "--read-only"), 1000),
+                           ((), 0)):
+            with self.subTest(flags=flags, uid=uid):
+                events, adapters, load, gi = self.run_helper(flags, uid=uid)
+                self.assertEqual(events[0]["transaction_providers"], [])
+                self.assertEqual(adapters.mock_calls, [])
+                load.assert_not_called()
+                gi.assert_not_called()
+                if uid == 0:
+                    self.assertIn("cannot run as root", events[0]["transaction_warning"])
 
 
 class LocalReviewsTests(unittest.TestCase):
@@ -583,14 +634,14 @@ class BridgeTests(unittest.TestCase):
                {"id":2,"op":"confirm_transaction","ticket":"x"*32},
                {"id":3,"op":"install_packages"}]
         result = subprocess.run(
-            [sys.executable, "-I", str(ROOT / "native/gofr_catalog.py"), "--serve"],
+            [sys.executable, "-I", str(ROOT / "native/gofr_catalog.py"), "--serve", "--read-only"],
             env=env, input="".join(json.dumps(m)+"\n" for m in msg), capture_output=True,
             text=True, check=True, timeout=5)
         ready, first, second, last = map(json.loads,result.stdout.splitlines())
         self.assertEqual(ready["transaction_providers"],[])
         self.assertEqual(first["error_code"],"read-only")
         self.assertEqual(second["error_code"],"read-only")
-        self.assertIn("read-only", last["error"])
+        self.assertIn("require a reviewed plan", last["error"])
 
     def test_write_path_uses_only_approved_catalog_target_refresh_after_success(self):
         ticket = self.plan(1)["ticket"]

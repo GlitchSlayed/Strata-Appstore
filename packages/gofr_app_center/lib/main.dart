@@ -13,7 +13,7 @@ Future<void> main(List<String> args) async {
   profile.watchFrames();
   final catalog = Catalog(
     profile: profile,
-    experimentalTransactions: args.contains('--experimental-transactions'),
+    readOnly: args.contains('--read-only'),
   );
   unawaited(catalog.start());
   await YaruWindowTitleBar.ensureInitialized();

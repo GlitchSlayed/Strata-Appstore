@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""GOFR's read-only native catalog bridge. No package manager command lines.
+"""Strata Appstore's native catalog and reviewed transaction bridge. No package manager command lines.
 
 One isolated helper per window. GTK/Flutter owns the interface; native work is
 off the UI thread. A cached query never opens a bus or talks to a remote.
@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import sqlite3
 import stat
@@ -313,7 +314,10 @@ def packagekit_inventory(pk=None, *, updates=False):
             raise RuntimeError("Incomplete PackageKit response")
         return result.get_package_array()
     by_name = {}
-    for package in read(client.get_packages, 1 << int(pk.FilterEnum.INSTALLED)):
+    records = read(client.get_packages, 1 << int(pk.FilterEnum.INSTALLED))
+    if not records:
+        raise RuntimeError("PackageKit returned no installed system packages")
+    for package in records:
         by_name.setdefault(package.get_name(), []).append(package)
     available = {}
     warning = ""
@@ -329,7 +333,27 @@ def packagekit_inventory(pk=None, *, updates=False):
     return backend, by_name, available, warning
 
 
-def system_sources(*, updates=False, listing=native_appstream, inventory=packagekit_inventory):
+def native_system_inventory(*, updates=False):
+    try:
+        distro = platform.freedesktop_os_release()
+    except OSError:
+        distro = {}
+    if distro.get("ID") == "fedora" or "fedora" in distro.get("ID_LIKE", "").split():
+        try:
+            dnf = bundle_module("gofr_dnf5")
+            from gi.repository import Gio, GLib
+            return dnf.inventory(dnf.Daemon(Gio, GLib), updates=updates)
+        except Exception as exc:
+            # Prefer the DNF5 error when PackageKit cannot establish inventory
+            # either. Never report unsuccessful listing as no installed apps.
+            try:
+                return packagekit_inventory(updates=updates)
+            except Exception:
+                raise RuntimeError("Fedora DNF5 inventory unavailable: " + str(exc)) from exc
+    return packagekit_inventory(updates=updates)
+
+
+def system_sources(*, updates=False, listing=native_appstream, inventory=native_system_inventory):
     entries = list(listing())
     if not entries:
         return [], "No packaged desktop apps in the local AppStream catalog.", ""
@@ -462,16 +486,28 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "confirm_transaction", "dismiss_transaction"})
 
 
-def transaction_module():
-    name = "_gofr_native_transaction"
-    path = Path(__file__).resolve().with_name("gofr_transactions.py")
+def bundle_module(module):
+    if module not in {"gofr_dnf5", "gofr_transactions"}:
+        raise ValueError("Unknown bundled provider")
+    name = "_strata_appstore_" + module
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().with_name(module + ".py")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     # -I deliberately keeps the bundle off sys.path. Load only the named,
     # adjacent module rather than making arbitrary siblings importable.
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
     return module
+
+
+def transaction_module():
+    return bundle_module("gofr_transactions")
 
 
 def native_lock(path):
@@ -670,7 +706,7 @@ class Bridge:
             return self.catalog.preview(message["app"], message["variant"], message["action"])
         if op == "refresh":
             return {"started": self.refresh(updates=message.get("updates") is True)}
-        raise ValueError("Unsupported operation: this build is read-only")
+        raise ValueError("Unsupported operation: package changes require a reviewed plan")
 
 
 def cache_path():
@@ -685,8 +721,11 @@ def cache_path():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serve", action="store_true")
-    parser.add_argument("--experimental-transactions", action="store_true",
-                        help="Allow reviewed native package operations (developer testing only)")
+    parser.add_argument("--read-only", action="store_true",
+                        help="Disable native package operations for this launch")
+    # Old launchers already pass this flag. Normal launch is now equivalent,
+    # and an explicit --read-only always wins.
+    parser.add_argument("--experimental-transactions", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--probe", action="store_true", help="Check native metadata libraries only")
     args = parser.parse_args()
     if args.probe:
@@ -717,9 +756,9 @@ def main():
                 alive.clear()
     api = reviews = None
     unavailable = ""
-    if args.experimental_transactions:
+    if not args.read_only:
         if os.geteuid() == 0:
-            unavailable = "Experimental package operations cannot run as root."
+            unavailable = "Package operations cannot run as root."
         else:
             try:
                 api = transaction_module()

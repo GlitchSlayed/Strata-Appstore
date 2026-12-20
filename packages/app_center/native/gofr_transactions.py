@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Native transaction plans for the opt-in GOFR developer preview.
+"""Reviewed native transaction plans for Strata Appstore.
 
 A reviewed plan is a short-lived capability, not a command line. Client text
 never becomes an operating-system argument or changes repository policy.
@@ -389,7 +389,7 @@ class PackageKit:
         ops = self._simulate(client, selection, target, repos, cancel)
         no_removals = all(op.action != "remove" for op in ops)
         trusted_repos = all(op.origin in RPM_SAFE_REPOS for op in ops)
-        # The shipping experimental write surface is deliberately narrower than
+        # The supported write surface is deliberately narrower than
         # the read-only resolver until exact Fedora cases are smoke-tested.
         executable = (
             selection.action == "install" and fedora and no_removals and trusted_repos and

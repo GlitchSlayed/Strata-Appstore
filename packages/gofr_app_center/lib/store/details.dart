@@ -273,9 +273,13 @@ class _AppDetailsState extends State<AppDetails> {
                       preview ??
                           (preparing
                               ? 'Checking the selected source…'
+                              : native && row['provider'] == 'system'
+                              ? 'Supported Fedora installs can be applied after review. RPM updates and removals are review-only.'
                               : native
-                              ? 'Experimental mode. Review consults the native package sources before any software changes.'
-                              : 'Read-only preview. Package operations are not enabled for this source.'),
+                              ? 'Review the selected Flatpak and its dependencies before applying changes.'
+                              : widget.catalog.readOnly
+                              ? 'Read-only launch. Package changes cannot be applied.'
+                              : 'Package operations are unavailable for this source.'),
                       style: muted,
                     ),
                   ],

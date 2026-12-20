@@ -34,7 +34,7 @@ static void my_application_activate(GApplication* application) {
   hdy_init();
   GtkWindow* window = GTK_WINDOW(hdy_application_window_new());
   gtk_window_set_application(window, GTK_APPLICATION(application));
-  gtk_window_set_title(window, "GOFR App Center");
+  gtk_window_set_title(window, "Strata Appstore");
   gtk_window_set_icon_name(window, APPLICATION_ID);
 
   GdkGeometry geometry;
@@ -120,7 +120,7 @@ static void my_application_class_init(MyApplicationClass* klass) {
 static void my_application_init(MyApplication* self) {}
 
 MyApplication* my_application_new() {
-  g_set_application_name("GOFR App Center");
+  g_set_application_name("Strata Appstore");
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
                                      APPLICATION_FLAGS, nullptr));

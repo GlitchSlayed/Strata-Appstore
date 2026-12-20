@@ -1,15 +1,15 @@
-# GOFR App Center
+# Strata Appstore
 
-A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The GOFR build target has **no Snap dependency**. Its local catalog uses AppStream, PackageKit and libflatpak.
+A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The Strata build target has **no Snap dependency**. Its local catalog uses AppStream, Fedora’s DNF5 daemon or PackageKit, and libflatpak.
 
-**Read-only by default:** browse, search and inspect sources. The separate [experimental transaction mode](docs/GOFR-transactions.md) adds explicit reviews and limited opt-in operations. Desktop integration uses a GTK3/libhandy host with Yaru Flutter widgets, not libadwaita widgets.
+[Package actions](docs/GOFR-transactions.md) require you to review and confirm the exact change. Use `--read-only` if you only want to browse. This preview gains support provider by provider; see the linked limits before applying. Desktop integration uses a GTK3/libhandy host with Yaru Flutter widgets, not libadwaita widgets.
 
 - [Build, data flow and verification](docs/GOFR.md)
 - [Measure the right things](docs/GOFR-performance.md)
 - [Fedora 45 preview and RPM packaging](docs/FEDORA-PREVIEW.md)
 - [Linux CI](docs/CI.md)
 
-Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for GOFR. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the GOFR runtime. The upstream documentation below describes that different build.
+Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for Strata Appstore. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the Strata runtime. The upstream documentation below describes that different build.
 
 ---
 
