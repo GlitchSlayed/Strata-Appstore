@@ -70,7 +70,8 @@ class CatalogTests(unittest.TestCase):
         rpm = self.db.details(RPM.group)[0]
         self.assertEqual(rpm["update_package_id"], candidate_id)
         first = self.service.handle({"op": "system_updates", "limit": 1})
-        second = self.service.handle({"op": "system_updates", "limit": 1, "offset": 1})
+        second = self.service.handle({"op": "system_updates", "limit": 1, "offset": 1,
+                                      "generation": first["generation"]})
         self.assertEqual(first["rows"][0]["name"], "kernel")
         self.assertTrue(first["more"])
         self.assertEqual(second["rows"][0]["arch"], "i686")
@@ -78,9 +79,24 @@ class CatalogTests(unittest.TestCase):
         self.refresh_system(updates=("unavailable", None, "Offline"))
         self.assertEqual(self.db.details(RPM.group)[0]["update_package_id"], "")
         self.assertTrue(self.db.system_updates(0, 1)["rows"][0]["cached"])
+        resumed = self.db.system_updates(1, 1, first["generation"])
+        self.assertTrue(resumed["reset"])
+        self.assertTrue(resumed["rows"][0]["cached"])
         self.refresh_system(updates=("complete", [], ""))
         self.assertFalse(self.db.system_updates(0, 1)["rows"])
         self.assertIsNone(self.db.details(RPM.group)[0]["update"])
+
+    def test_changed_installed_inventory_invalidates_completed_update_check(self):
+        candidate, _ = gc.candidate_rows(["gnome-calculator;47;x86_64;updates"])
+        self.refresh_system(metadata=("complete", [dataclasses.asdict(RPM)], ""),
+                            inventory=("complete", {"ids": [RPM.package_id], "backend": "dnf5daemon"}, ""),
+                            updates=("complete", candidate, ""))
+        replacement = RPM.package_id.replace(";46;", ";47;")
+        self.refresh_system(inventory=("complete", {"ids": [replacement], "backend": "dnf5daemon"}, ""))
+        system = next(row for row in self.db.status() if row["provider"] == "system")
+        self.assertEqual(system["update_state"], "partial")
+        self.assertEqual(self.db.details(RPM.group)[0]["update_package_id"], "")
+        self.assertFalse(self.db.system_updates(0, 1)["rows"])
 
     def test_ambiguous_and_unchecked_candidates_have_no_action(self):
         candidates, ambiguous = gc.candidate_rows(

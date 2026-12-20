@@ -568,7 +568,8 @@ class CatalogPageState extends State<CatalogPage> {
               child: _ProviderUpdates(
                 name: provider == 'system' ? catalog.rpmBackendName : 'Flatpak',
                 status: _sourceStatus(provider),
-                checking: catalog.checkingUpdates &&
+                checking:
+                    catalog.checkingUpdates &&
                     (!catalog.refreshingRepositories || provider == 'system'),
                 flatpak: provider == 'flatpak',
               ),
@@ -660,6 +661,8 @@ class _ProviderUpdates extends StatelessWidget {
               '$name: Incomplete check${counts.isEmpty ? '' : ' · $counts'}',
             'unavailable' =>
               '$name updates unavailable. Cached results may be shown.',
+            'busy' => '$name is busy with another package operation.',
+            'unsupported' => '$name does not support update discovery.',
             _ => '$name: Updates haven’t been checked.',
           };
     return Semantics(
@@ -761,6 +764,7 @@ class _OtherPackagesState extends State<_OtherPackages> {
   bool more = true;
   bool loading = false;
   String? error;
+  String? generation;
 
   Future<void> _load() async {
     if (loading || !more) return;
@@ -772,9 +776,12 @@ class _OtherPackagesState extends State<_OtherPackages> {
       final result = await widget.catalog.send('system_updates', {
         'offset': rows.length,
         'limit': 48,
+        if (generation != null) 'generation': generation,
       });
       if (!mounted) return;
       setState(() {
+        if (result['reset'] == true) rows.clear();
+        generation = result['generation'] as String?;
         rows.addAll((result['rows'] as List).cast<RecordMap>());
         more = result['more'] == true;
       });

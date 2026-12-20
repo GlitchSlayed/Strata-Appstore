@@ -214,10 +214,14 @@ CREATE TABLE IF NOT EXISTS update_state(
 class Catalog:
     def __init__(self, path):
         self.db = sqlite3.connect(path, timeout=4)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=NORMAL")
-        self.db.executescript(SCHEMA)
+        try:
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.db.close()
+            raise
 
     def close(self):
         self.db.close()
@@ -367,6 +371,15 @@ class Catalog:
                                  if (row["name"], row["arch"]) not in current_keys]
                 self._save_system_snapshot("updates", state, data, warning)
             updates = self.system_snapshot("updates")
+            old_ids = (old_inventory["data"] or {}).get("ids")
+            if ("updates" not in collection["domains"] and updates["state"] == "complete"
+                    and old_ids is not None and old_ids != installed_ids):
+                warning = "Installed packages changed since the last update check."
+                self.db.execute(
+                    "UPDATE system_snapshots SET state='partial', warning=?, data=? WHERE domain='updates'",
+                    (warning, json.dumps([dict(row, cached=True) for row in updates["data"] or []])),
+                )
+                updates = self.system_snapshot("updates")
             installed = {}
             for package_id in installed_ids:
                 installed.setdefault(package_id.split(";")[0], []).append(package_id)
@@ -450,18 +463,25 @@ class Catalog:
                        and (value["name"], value["arch"], value["version"]) not in installed),
                       key=lambda row: (row["name"].casefold(), row["arch"], row["id"]))
 
-    def system_updates(self, offset, limit):
+    def system_updates(self, offset, limit, generation=None):
         if type(offset) is not int or type(limit) is not int or not 0 <= offset <= 100000 or not 1 <= limit <= 80:
             raise ValueError("Invalid package page bounds")
         rows = self.system_snapshot("update_list")["data"] or []
-        snapshot = self.system_snapshot("updates")
+        current = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+        reset = generation is not None and current != generation
+        if reset:
+            offset = 0
         return {"rows": rows[offset:offset + limit], "more": offset + limit < len(rows),
-                "checked": snapshot.get("checked")}
+                "generation": current, "reset": reset}
 
     def save_receipt(self, provider, state, data):
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO operation_receipts VALUES (?,?,?,?)",
-                            (provider, state, int(time.time()), json.dumps(data)))
+        self.db.execute("PRAGMA synchronous=FULL")
+        try:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO operation_receipts VALUES (?,?,?,?)",
+                                (provider, state, int(time.time()), json.dumps(data)))
+        finally:
+            self.db.execute("PRAGMA synchronous=NORMAL")
 
     def receipts(self):
         return [dict(json.loads(row["data"]), provider=row["provider"], at=row["at"],
@@ -893,7 +913,7 @@ def read_packagekit(pk=None, *, updates=False, repositories=False):
         domains["inventory"] = ("unavailable", None, str(exc))
     if updates:
         if not packagekit_supports(props, pk, "GET_UPDATES"):
-            domains["updates"] = ("unavailable", None, "This PackageKit backend does not report updates.")
+            domains["updates"] = ("unsupported", None, "This PackageKit backend does not report updates.")
         else:
             try:
                 ids, malformed = [], False
@@ -1271,6 +1291,8 @@ class Bridge:
                 "backend": plan.backend, "action": plan.selection.action,
                 "changes": [change.payload() for change in plan.changes],
             }
+            if receipt_provider == "flatpak" and plan.binding:
+                receipt["installation"] = plan.binding[0]
             with contextlib.closing(Catalog(self.path)) as db:
                 db.save_receipt(receipt_provider, "submitted", receipt)
 
@@ -1410,6 +1432,8 @@ class Bridge:
                         installation, = [i for i in fp.get_system_installations(cancel)
                                          if not i.get_is_user() and
                                          "system:" + (i.get_id() or "default") == scope]
+                    if installation.get_path().get_path() != receipt.get("installation"):
+                        raise RuntimeError("The reviewed Flatpak installation changed.")
                     installed = {ref.format_ref(): ref.get_commit()
                                  for ref in installation.list_installed_refs(cancel)}
                 def present(change):
@@ -1442,7 +1466,8 @@ class Bridge:
             return {"sources": self.catalog.status(), "busy": bool(self.refreshing),
                     "transaction_busy": self.operation is not None, "receipts": self.catalog.receipts()}
         if op == "system_updates":
-            return self.catalog.system_updates(message.get("offset", 0), message.get("limit", 48))
+            return self.catalog.system_updates(message.get("offset", 0), message.get("limit", 48),
+                                               message.get("generation"))
         if op == "refresh_repositories":
             return {"started": self.refresh(updates=True, only="system", repositories=True)}
         if op == "recheck_operation":
