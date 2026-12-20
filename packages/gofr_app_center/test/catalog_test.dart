@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/store_app.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
 import 'package:gofr_app_center/widgets/app_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
@@ -244,9 +245,7 @@ class Fixture extends Catalog {
               'arch': 'x86_64',
               'branch': system ? '' : 'stable',
               'origin': system ? 'fedora' : 'flathub',
-              'version': system
-                  ? '3.0-1'
-                  : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
+              'version': system ? '3.0-1' : 'ab18f3f200000000000000000000000000000000000000000000000000000000',
               'previous_version': system ? '2.10-1' : '',
             },
             if (action == 'install')
@@ -258,8 +257,7 @@ class Fixture extends Catalog {
                 'arch': 'x86_64',
                 'branch': '47',
                 'origin': 'flathub',
-                'version':
-                    'cfefe40f00000000000000000000000000000000000000000000000000000000',
+                'version': 'cfefe40f00000000000000000000000000000000000000000000000000000000',
                 'previous_version': '',
               },
           ],
@@ -975,5 +973,24 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(fixture.operations, contains('dismiss_transaction'));
+  });
+  testWidgets('Adwaita card text has readable contrast in light and dark', (
+    tester,
+  ) async {
+    await open(tester);
+    for (final brightness in [Brightness.dark, Brightness.light]) {
+      tester.platformDispatcher.platformBrightnessTestValue = brightness;
+      await tester.pumpAndSettle();
+      final theme = Theme.of(tester.element(find.byType(AppCard).first));
+      expect(theme.brightness, brightness);
+      final colors = [
+        theme.storeSurface.computeLuminance(),
+        theme.storeSecondaryText.computeLuminance(),
+      ]..sort();
+      expect(
+        (colors.last + .05) / (colors.first + .05),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
   });
 }

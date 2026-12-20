@@ -9,6 +9,16 @@ extension StoreAppThemeX on ThemeData {
     scaffoldBackgroundColor,
   );
 
+  Color get storeSecondaryText {
+    final color = colorScheme.onSurfaceVariant;
+    final foreground = color.computeLuminance();
+    final background = storeSurface.computeLuminance();
+    final contrast = foreground > background
+        ? (foreground + .05) / (background + .05)
+        : (background + .05) / (foreground + .05);
+    return contrast >= 4.5 ? color : colorScheme.onSurface;
+  }
+
   ThemeData customize({required Locale locale, bool highContrast = false}) {
     final cjkFallback = _cjkFallbackFor(locale);
     TextStyle? withFallback(TextStyle? style) =>
@@ -34,9 +44,7 @@ extension StoreAppThemeX on ThemeData {
           );
 
     final base = copyWith(
-      hintColor: highContrast
-          ? colorScheme.onSurface
-          : colorScheme.onSurfaceVariant,
+      hintColor: highContrast ? colorScheme.onSurface : storeSecondaryText,
       textTheme: textTheme.apply(fontFamilyFallback: cjkFallback),
       primaryTextTheme: primaryTextTheme.apply(fontFamilyFallback: cjkFallback),
 

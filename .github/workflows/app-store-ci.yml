@@ -71,8 +71,6 @@ jobs:
         run: |
           set -euo pipefail
           flutter --version
-          dart format packages/gofr_app_center/lib packages/gofr_app_center/test
-          git diff -- packages/gofr_app_center/lib packages/gofr_app_center/test
           dart format --output=none --set-exit-if-changed packages/gofr_app_center/lib packages/gofr_app_center/test
           /usr/bin/python3 -m compileall -q packages/app_center/native
           bash tools/build_gofr.sh

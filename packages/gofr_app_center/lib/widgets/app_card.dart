@@ -59,14 +59,14 @@ class AppCard extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
+                            color: theme.storeSecondaryText,
                           ),
                         ),
                       ],
                       const SizedBox(height: 8),
                       DefaultTextStyle(
                         style: theme.textTheme.labelMedium!.copyWith(
-                          color: colors.onSurfaceVariant,
+                          color: theme.storeSecondaryText,
                         ),
                         child: footer,
                       ),

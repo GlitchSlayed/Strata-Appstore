@@ -318,8 +318,7 @@ class CatalogPageState extends State<CatalogPage> {
                               if (catalog.error case final String error)
                                 SliverToBoxAdapter(
                                   child: _CatalogNotice(
-                                    message:
-                                        'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
+                                    message: 'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
                                     detail: error,
                                   ),
                                 )
@@ -808,9 +807,8 @@ class AppIcon extends StatelessWidget {
       ),
       child: Text(
         name.isNotEmpty ? name.characters.first.toUpperCase() : '?',
-        style: Theme.of(
-          context,
-        ).textTheme.headlineSmall?.copyWith(color: c.onPrimaryContainer),
+        style: Theme.of(context).textTheme.headlineSmall
+            ?.copyWith(color: c.onPrimaryContainer),
       ),
     );
     return path.isEmpty

@@ -289,10 +289,11 @@ class Reviews:
         batch = isinstance(approval.plan, BatchPlan)
         plans = approval.plan.plans if batch else (approval.plan,)
         completed = 0
+        batch_started = False
 
         def check_deadline():
             guard()
-            if self.clock() >= approval.until:
+            if not batch_started and self.clock() >= approval.until:
                 raise Rejected("expired", "This review expired while checking the plan.")
 
         try:
@@ -309,12 +310,13 @@ class Reviews:
             for plan in plans:
                 dispatched = False
                 def report(phase, amount):
-                    nonlocal dispatched
+                    nonlocal dispatched, batch_started
                     if not dispatched and phase == "applying":
                         check_deadline()
                         if on_dispatch is not None:
                             on_dispatch(plan)
                         dispatched = True
+                        batch_started = batch
                     if batch and amount is not None:
                         amount = (100 * completed + amount) // len(plans)
                     progress(phase, amount)

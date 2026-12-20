@@ -509,6 +509,25 @@ class FlatpakTests(unittest.TestCase):
         self.assertEqual(fake.deployed,[FLAT.package,RUNTIME])
         self.assertIn(("no-deploy",False),fake.config)
 
+    def test_update_batch_checks_both_apps_in_one_installation(self):
+        other = dataclasses.replace(
+            FLAT, component="io.test.Viewer", name="Viewer",
+            package="app/io.test.Viewer/x86_64/stable",
+        )
+        choices = tuple(select(dataclasses.replace(app, installed=True, commit=A), "update")
+                        for app in (FLAT, other))
+        fake = FakeFlatpak(operations=[
+            Operation(ref=app.package, kind="update", commit=B) for app in (FLAT, other)
+        ], installed=True)
+        fake.installed[other.package] = other.origin, A
+        adapter = fake.adapter()
+        plan = adapter.plan_updates(choices)
+        self.assertEqual(fake.deployed, [])
+        self.assertEqual({r.target for r in plan.changes if r.primary},
+                         {app.package for app in (FLAT, other)})
+        adapter.apply(plan, Mock(), Mock())
+        self.assertEqual(fake.deployed, [FLAT.package, other.package])
+
     def test_ready_gate_catches_commit_or_dependency_changed_after_preauth(self):
         for alt in (Operation(commit=B), Operation(ref=RUNTIME.replace("47","48"))):
             fake = FakeFlatpak()
