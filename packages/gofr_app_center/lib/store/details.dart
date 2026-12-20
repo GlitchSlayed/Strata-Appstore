@@ -252,8 +252,10 @@ class _AppDetailsState extends State<AppDetails> {
                                 if (item['stale'] == true)
                                   'Last verified installation'
                                 else if (item['installed'] == true)
-                                  'Installed',
-                                if (item['installed'] == null)
+                                  'Installed'
+                                else if (item['installed'] == false)
+                                  'Not installed'
+                                else
                                   'Installation unknown',
                               ].where((s) => s != '').join('  ·  '),
                             ),
