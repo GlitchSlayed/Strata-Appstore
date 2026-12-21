@@ -47,7 +47,9 @@ class Package:
         origin = row.get("from_repo_id", "") if installed else repo
         if not isinstance(origin, str) or not REPO.fullmatch(origin):
             origin = ""
-        return cls(name, evr, arch, repo, installed, exact, origin)
+        # list_fd serializes an explicit zero epoch while the daemon's typed
+        # list omits it. Use one identity for the catalog, solver and readback.
+        return cls(name, evr.removeprefix("0:"), arch, repo, installed, exact, origin)
 
     @classmethod
     def from_goal(cls, value, *, installed):

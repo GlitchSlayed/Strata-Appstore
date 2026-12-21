@@ -125,6 +125,17 @@ class DnfInventoryTests(unittest.TestCase):
         self.assertTrue(openings)
         self.assertFalse(any(options.get("available", False) for options in openings))
 
+    def test_stream_and_typed_rows_share_the_zero_epoch_identity(self):
+        identity = dict(name="nano", arch="x86_64", repo_id="fedora", is_installed=False,
+                        full_nevra="nano-0:9.2-1.fc45.x86_64")
+        stream = dnf.Package.parse(dict(identity, evr="0:9.2-1.fc45"))
+        typed = dnf.Package.parse(dict(identity, evr="9.2-1.fc45"))
+        self.assertEqual(stream, typed)
+        self.assertEqual(stream.get_id(), "nano;9.2-1.fc45;x86_64;fedora")
+        explicit = dnf.Package.parse(dict(identity, evr="2:9.2-1.fc45",
+                                         full_nevra="nano-2:9.2-1.fc45.x86_64"))
+        self.assertEqual(explicit.get_id(), "nano;2:9.2-1.fc45;x86_64;fedora")
+
     def test_inventory_preserves_epoch_repo_and_exact_independent_architectures(self):
         x86 = package(arch="i686", installed=True)
         transport = Daemon(installed=(OLD,x86), candidates=(NEW,))
