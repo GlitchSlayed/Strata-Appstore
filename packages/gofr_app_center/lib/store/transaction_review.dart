@@ -27,7 +27,7 @@ class TransactionPlan {
       lifetime = data['valid_seconds'] as int?,
       ticket = data['executable'] == true ? data['ticket'] as String? : null {
     if (operations.isEmpty ||
-        operations.length > 128 ||
+        operations.length > 4096 ||
         (isBatch
             ? !operations.any((row) => row['primary'] == true)
             : operations.where((row) => row['primary'] == true).length != 1)) {
@@ -77,6 +77,8 @@ class TransactionReview extends StatefulWidget {
 }
 
 class _TransactionReviewState extends State<TransactionReview> {
+  int page = 0;
+  static const pageSize = 30;
   bool applying = false;
   bool answered = false;
   bool expired = false;
@@ -123,7 +125,8 @@ class _TransactionReviewState extends State<TransactionReview> {
       if (mounted)
         setState(() {
           applying = false;
-          outcome = 'The app could not protect this window during an operation. No request was sent.';
+          outcome =
+              'The app could not protect this window during an operation. No request was sent.';
         });
       return;
     }
@@ -149,7 +152,8 @@ class _TransactionReviewState extends State<TransactionReview> {
             CatalogRequestError(:final message, uncertain: true) =>
               '$message The system state may have changed. Check Installed before trying again.',
             CatalogRequestError(:final message) => message,
-            _ => 'The operation did not report completion. Check Installed before trying again.',
+            _ =>
+              'The operation did not report completion. Check Installed before trying again.',
           };
         });
     } finally {
@@ -253,6 +257,13 @@ class _TransactionReviewState extends State<TransactionReview> {
     final dependencies = p.operations.where((r) => r['primary'] != true).length;
     final hasReview = p.ticket != null && !answered && !expired;
     final bytes = p.downloadBytes;
+    final start = page * pageSize;
+    final visible = p.operations
+        .skip(start)
+        .take(pageSize)
+        .map(_operation)
+        .toList();
+    final end = start + visible.length;
     return PopScope(
       canPop: !applying,
       child: CallbackShortcuts(
@@ -262,7 +273,7 @@ class _TransactionReviewState extends State<TransactionReview> {
             leading: applying ? null : YaruBackButton(onPressed: _back),
             title: Text(
               p.isBatch
-                  ? 'Review app updates'
+                  ? 'Review software updates'
                   : p.action == 'remove'
                   ? 'Review removal'
                   : 'Review ${p.action}',
@@ -300,9 +311,29 @@ class _TransactionReviewState extends State<TransactionReview> {
                       ].join('  ·  '),
                     ),
                     const SizedBox(height: 16),
-                    YaruTileList(
-                      children: p.operations.map(_operation).toList(),
-                    ),
+                    YaruTileList(children: visible),
+                    if (p.operations.length > pageSize)
+                      Wrap(
+                        spacing: 12,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '${start + 1}–$end of ${p.operations.length} changes',
+                          ),
+                          TextButton(
+                            onPressed: page == 0
+                                ? null
+                                : () => setState(() => page--),
+                            child: const Text('Previous'),
+                          ),
+                          TextButton(
+                            onPressed: end == p.operations.length
+                                ? null
+                                : () => setState(() => page++),
+                            child: const Text('Next'),
+                          ),
+                        ],
+                      ),
                     const SizedBox(height: 20),
                     if (applying)
                       ListenableBuilder(

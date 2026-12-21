@@ -219,13 +219,15 @@ class DnfReviewTests(unittest.TestCase):
         self.assertEqual(state["changes"][0]["previous_version"],OLD.version)
         self.assertEqual(reviews.accept(state["ticket"],lambda *_:chosen,lambda *_:None)["status"],"applied")
 
-    def test_remove_does_not_autoremove_or_continue_after_reverse_dependency(self):
+    def test_remove_reviews_reverse_dependencies_without_autoremove(self):
         dependency = package(name="editor-desktop", installed=True)
-        unwanted = Daemon(installed=(OLD,dependency),
-                          solver=(goal("Remove",OLD),goal("Remove",dependency)))
-        with self.assertRaisesRegex(tx.Rejected,"removing another"):
-            backend(unwanted).plan(selection("remove"))
-        self.assertTrue(unwanted.sessions[0].closed)
+        reviewed = Daemon(installed=(OLD, dependency), after=(),
+                          solver=(goal("Remove", OLD), goal("Remove", dependency)))
+        selection_, reviews, state = self.invoke(backend(reviewed), reviewed, "remove")
+        self.assertEqual([row["primary"] for row in state["changes"]], [True, False])
+        self.assertTrue(reviewed.events[0][1]["keep_dependencies"])
+        self.assertEqual(reviews.accept(state["ticket"], lambda *_: selection_,
+                                        lambda *_: None)["status"], "applied")
         daemon = Daemon(installed=(OLD,dependency), solver=(goal("Remove",OLD),), after=(dependency,))
         chosen,reviews,state = self.invoke(backend(daemon),daemon,"remove")
         self.assertTrue(daemon.events[0][1]["keep_dependencies"])

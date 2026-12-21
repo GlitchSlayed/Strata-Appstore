@@ -25,7 +25,7 @@ REF = re.compile(r"(app|runtime)/([A-Za-z0-9_][A-Za-z0-9_.-]{1,200})/"
 COMMIT = re.compile(r"[0-9a-f]{64}\Z")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}\Z")
 ACTIONS = ("install", "update", "remove")
-MAX_OPERATIONS = 128
+MAX_OPERATIONS = 4096
 RPM_SAFE_REPOS = frozenset({"fedora", "updates"})
 
 
@@ -88,6 +88,7 @@ class Selection:
     commit: str
     update_package_id: str = ""
     backend: str = ""
+    kind: str = "app"
 
     @classmethod
     def from_snapshot(cls, app, variant, action, rows):
@@ -99,7 +100,7 @@ class Selection:
         if row is None:
             raise changed()
         if row.get("stale"):
-            raise unavailable("The Appstore could not recheck the selected package source. Refresh it before reviewing changes.")
+            raise unavailable("Strata Software could not recheck the selected package source. Refresh it before reviewing changes.")
         if action == "update" and row.get("update_issue"):
             raise unavailable(row["update_issue"])
         if row["provider"] not in {"system", "flatpak"} or type(row["installed"]) is not bool:
@@ -109,7 +110,7 @@ class Selection:
         return cls(app, variant, action, row["provider"], row["name"], row["package"],
                    row["package_id"], row["origin"], row["scope"], row["installed"],
                    row["version"], row["update"], row.get("commit", ""),
-                   row.get("update_package_id", ""), row.get("backend", ""))
+                   row.get("update_package_id", ""), row.get("backend", ""), row.get("kind", "app"))
 
 
 @dataclasses.dataclass(frozen=True, order=True, slots=True)
@@ -187,7 +188,7 @@ class BatchPlan:
         if self.problems:
             note += " " + " ".join(self.problems)
         return {
-            "application": f"{count} app updates", "provider": "batch", "scope": "",
+            "application": f"{count} software updates", "provider": "batch", "scope": "",
             "action": "update", "backend": "", "changes": changes, "note": note,
             "download_bytes": None if None in sizes else sum(sizes),
             "executable": True, "ticket": ticket, "valid_seconds": seconds,
@@ -231,7 +232,7 @@ class Reviews:
             key = (row.provider, row.scope if row.provider == "flatpak" else "")
             groups.setdefault(key, []).append(row)
         if not groups:
-            raise unavailable("No eligible app updates. Check for updates before reviewing.")
+            raise unavailable("No eligible software updates. Check for updates before reviewing.")
         plans, problems = [], []
         try:
             for (provider, scope), rows in sorted(groups.items(), key=lambda item: (
@@ -250,7 +251,7 @@ class Reviews:
             if not plans:
                 raise unavailable(" ".join(problems))
             if sum(len(plan.changes) for plan in plans) > MAX_OPERATIONS:
-                raise unavailable("The reviewed update set is too large. Update apps individually.")
+                raise unavailable("The reviewed update set is too large. Update packages individually.")
         except BaseException:
             for plan in plans:
                 self._discard(plan)
@@ -590,6 +591,14 @@ class Dnf5:
             raise changed()
         installed = session.packages("installed", names=(selection.package,))
         if selection.action == "install":
+            if selection.kind == "rpm":
+                rows = {r for r in session.packages("available", names=(selection.package,), limit_latest=True)
+                        if r.get_id() == selection.package_id and not r.installed and r.repo in trusted
+                        and selection.scope == "system:" + r.arch
+                        and all(item.arch != r.arch for item in installed)}
+                if len(rows) != 1:
+                    raise changed()
+                return rows.pop(), None
             if installed:
                 raise changed()
             if selection.origin == "fedora":
@@ -659,8 +668,12 @@ class Dnf5:
                 outgoing.add(identity)
                 continue
             if action == "remove":
-                if selection.action != "remove" or pkg.get_id() not in targets:
-                    raise unavailable("DNF5 proposed removing another package. This removal is not eligible.")
+                install_only_retention = selection.action == "update" and any(
+                    kind == "install" and candidate.get_id() in targets
+                    and (candidate.name, candidate.arch) == (pkg.name, pkg.arch)
+                    for kind, candidate, _ in parsed)
+                if not (selection.action == "remove" or install_only_retention) or identity not in before:
+                    raise unavailable("DNF5 proposed an unverified package removal.")
                 outgoing.add(identity)
             elif action in {"install", "upgrade"}:
                 if (selection.action == "remove" or pkg.repo not in trusted
@@ -680,7 +693,9 @@ class Dnf5:
                 previous = old[1]
             else:
                 previous = prior.version if primary and prior is not None else ""
-            operations.append(Change("update" if action == "upgrade" else action, pkg.get_id(),
+            display_action = "update" if action == "upgrade" or (
+                primary and selection.action == "update" and action == "install") else action
+            operations.append(Change(display_action, pkg.get_id(),
                                      pkg.name, pkg.version, pkg.arch, pkg.origin, primary=primary,
                                      previous_version=previous, download_bytes=download_bytes))
         upgrade_keys = {(op.name, op.arch) for op in operations if op.action == "update"}
@@ -744,7 +759,7 @@ class Dnf5:
             progress("applying", None)
             try:
                 options = daemon.options({"interactive": ("b", True), "offline": ("b", False),
-                                          "comment": ("s", "Strata Appstore reviewed RPM change")})
+                                          "comment": ("s", "Strata Software reviewed RPM change")})
                 run_goal = getattr(held.session, "run_goal", None)
                 if run_goal is None:
                     held.session.call("Goal", "do_transaction", "(a{sv})", (options,), "()",
@@ -813,7 +828,8 @@ class Flatpak:
         return raw, remote.get_collection_id() or ""
 
     def _installed(self, inst, selection, cancel):
-        installed = [r for r in inst.list_installed_refs_by_kind(self.api.RefKind.APP, cancel)
+        kind = self.api.RefKind.RUNTIME if selection.kind == "runtime" else self.api.RefKind.APP
+        installed = [r for r in inst.list_installed_refs_by_kind(kind, cancel)
                      if r.format_ref() == selection.package]
         if any((ref.get_origin() or "") != selection.origin for ref in installed) or len(installed) > 1:
             raise changed()
@@ -824,7 +840,8 @@ class Flatpak:
             latest = _commit(ref.get_commit())
             if selection.commit and selection.commit != latest:
                 raise changed()
-            if selection.version and selection.version not in (ref.get_appdata_version(), latest[:12]):
+            if selection.version and selection.version != latest[:12] and (
+                    selection.kind == "runtime" or selection.version != ref.get_appdata_version()):
                 raise changed()
             return latest
         return ""
@@ -861,27 +878,57 @@ class Flatpak:
                 version = _commit(op.get_commit())
                 if primary and origin != requested.origin:
                     raise changed()
+                if primary and requested.kind == "runtime":
+                    expected = requested.commit if verb == "install" else requested.update_package_id
+                    if expected and expected != version:
+                        raise changed()
                 remote_bindings[origin] = self._signed_remote(inst, origin, cancel)
             size = op.get_download_size() if verb != "remove" else 0
             native_order.append(ref)
             result.append(Change(verb, ref, name, version, arch, origin, branch, primary,
                                  current if primary else "", size if 0 <= size < 2**63 else None))
         note = ("Only the selected Flatpak will be removed. App data and installed runtimes are kept."
-                if selection.action == "remove"
-                else "Flatpak rechecks the same list of refs, commits and sources before deploying.")
+                if selection.action == "remove" and selection.kind == "app"
+                else "Only the selected unused Flatpak runtime will be removed."
+                if selection.action == "remove" else "Flatpak rechecks the same list of refs, commits and sources before deploying.")
         return Plan(selection, "libflatpak", tuple(sorted(result, key=lambda op: (not op.primary, op))), True,
                     note, (path, tuple(installed.items()), tuple(sorted(remote_bindings.items())),
                            tuple(native_order)), selections[1:])
+
+    def _ensure_unused_runtime(self, inst, ref, cancel):
+        # Inspect deployments directly. libflatpak also keeps its native
+        # no-force uninstall policy, including at the final deploy gate.
+        api = self.api
+        _, name, arch, branch = _ref(ref)
+        target = f"{name}/{arch}/{branch}"
+        scopes = [inst]
+        user, system = self.locations()
+        if not inst.get_is_user():
+            if user:
+                scopes.append(api.Installation.new_user(cancel))
+            if system:
+                scopes.extend(api.get_system_installations(cancel))
+        for scope in scopes:
+            for app in scope.list_installed_refs_by_kind(api.RefKind.APP, cancel):
+                raw = app.load_metadata(cancel)
+                from gi.repository import GLib
+                metadata = GLib.KeyFile.new()
+                data = bytes(raw.get_data()) if hasattr(raw, "get_data") else bytes(raw)
+                metadata.load_from_data(data.decode(), len(data), GLib.KeyFileFlags.NONE)
+                if metadata.get_string("Application", "runtime") == target:
+                    raise unavailable(f"{app.get_name()} uses this Flatpak runtime.")
 
     def _configure(self, inst, selections, cancel, preview):
         api = self.api
         selection = selections[0]
         for item in selections:
             kind, _, arch, _ = _ref(item.package)
-            if kind != "app":
-                raise unavailable("Only desktop-app refs can be selected for a transaction.")
+            if kind != ("runtime" if item.kind == "runtime" else "app"):
+                raise unavailable("The selected Flatpak ref kind does not match the requested item.")
             if arch != api.get_default_arch():
                 raise unavailable("Only the host's native Flatpak architecture is enabled.")
+        if selection.kind == "runtime" and selection.action == "remove":
+            self._ensure_unused_runtime(inst, selection.package, cancel)
         tx = api.Transaction.new_for_installation(inst, cancel)
         tx.set_no_interaction(True)
         tx.set_disable_prune(True)
@@ -941,6 +988,8 @@ class Flatpak:
                 if read_installed() != current:
                     raise changed()
                 check_deadline()
+                if final and selections[0].kind == "runtime" and selections[0].action == "remove":
+                    self._ensure_unused_runtime(inst, selections[0].package, cancel)
                 if not final:
                     before_authorized = True
                     return True

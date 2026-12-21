@@ -25,4 +25,6 @@ const sections = [
   (label: 'Installed', icon: YaruIcons.checkmark, view: 'installed'),
   (label: 'Updates', icon: YaruIcons.update, view: 'updates'),
   (label: 'Sources', icon: YaruIcons.package, view: 'sources'),
+  (label: 'Packages', icon: YaruIcons.package, view: 'packages'),
+  (label: 'Repositories', icon: Icons.storage, view: 'repositories'),
 ];

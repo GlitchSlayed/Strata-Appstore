@@ -25,6 +25,7 @@ class Catalog extends ChangeNotifier {
   Set<String> transactionProviders = const {};
   String? transactionWarning;
   String rpmBackend = 'packagekit';
+  bool get usesDnf5 => rpmBackend == 'dnf5daemon';
   bool systemBrowseOnly = false;
 
   String get rpmBackendName =>
@@ -220,12 +221,14 @@ class Catalog extends ChangeNotifier {
       _requests.remove(id);
       response.completeError(err);
     }
-    if (op == 'confirm_transaction') return response.future;
+    if (op == 'confirm_transaction' || op == 'confirm_repository') {
+      return response.future;
+    }
     return response.future.timeout(
       Duration(
         seconds: switch (op) {
           'plan_updates' => 120,
-          'plan_transaction' => 45,
+          'plan_transaction' || 'plan_repository' => 60,
           _ => 12,
         },
       ),
@@ -295,6 +298,21 @@ class Catalog extends ChangeNotifier {
 
   Future<void> refreshRepositories() =>
       _startRefresh('refresh_repositories', const {}, updates: true);
+
+  Future<void> waitForRefresh() async {
+    final deadline = DateTime.now().add(const Duration(minutes: 2));
+    while (ready && !_closed) {
+      final status = await send('status');
+      if (status['busy'] != true) {
+        await _loadStatus();
+        return;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw TimeoutException('The local catalog is still reloading.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+  }
 
   Future<void> recheckOperation(String provider) =>
       _startRefresh('recheck_operation', {'provider': provider});

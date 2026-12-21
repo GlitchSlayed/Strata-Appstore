@@ -1,6 +1,6 @@
 # Reviewed package transactions
 
-Strata Appstore offers supported package actions on a normal launch. It never installs, updates or removes an application automatically. Use `--read-only` to browse without transaction capability, or cancel any review before applying. This is still a developer preview: fixture tests cover the transaction adapters, but native applies on Fedora have not yet been verified. Test applies in a disposable VM first.
+Strata Software offers supported package actions on a normal launch. It never installs, updates or removes an application automatically. Use `--read-only` to browse without transaction capability, or cancel any review before applying. This is still a developer preview: fixture tests cover the transaction adapters, but native applies on Fedora have not yet been verified. Test applies in a disposable VM first.
 
 ## Exact review and confirmation
 

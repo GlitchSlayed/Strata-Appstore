@@ -128,6 +128,7 @@ endif()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_catalog.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_transactions.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_dnf5.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_repositories.py"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../LICENSE"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)

@@ -22,6 +22,6 @@ See [build and verification](GOFR.md) and [experimental transactions](GOFR-trans
 
 
 The Fedora 45 x86-64 RPM job packages the same verified Linux build. The
-`strata-appstore-fedora-45-x86_64` artifact contains the RPM and its checksum.
+`strata-software-fedora-45-x86_64` artifact contains the RPM and its checksum.
 A matching `rpm-v*` tag publishes a prerelease after the Fedora job passes.
 See [Fedora preview packaging](FEDORA-PREVIEW.md).

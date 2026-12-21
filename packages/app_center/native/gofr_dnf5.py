@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+import json
 import re
+import tempfile
 
 BUS = "org.rpm.dnf.v0"
 ROOT = "/org/rpm/dnf/v0"
@@ -149,7 +151,7 @@ class Session:
                 self.daemon._call(self.owner, ROOT, BUS + ".SessionManager", "close_session",
                                   "(o)", (self.path,), "(b)", timeout=2500)
 
-    def packages(self, scope, *, names=(), limit_latest=False):
+    def packages(self, scope, *, names=(), limit_latest=False, bulk=False):
         attrs = ["name", "evr", "arch", "repo_id", "from_repo_id", "is_installed", "full_nevra"]
         pairs = {"package_attrs": ("as", attrs), "scope": ("s", scope),
                  "interactive": ("b", False), "with_src": ("b", False),
@@ -161,9 +163,60 @@ class Session:
             pairs["patterns"] = ("as", list(names))
         if limit_latest:
             pairs["latest-limit"] = ("i", 1)
+        if bulk:
+            attrs.append("summary")
+            return self.package_stream(pairs)
         rows, = self.call("rpm.Rpm", "list", "(a{sv})", (self.daemon.options(pairs),),
                           "(aa{sv})", timeout=35000 if scope != "installed" else 15000)
         return tuple(Package.parse(item) for item in rows)
+
+    def package_stream(self, pairs):
+        """Receive the daemon's newline-delimited JSON without a giant D-Bus reply."""
+        daemon = self.daemon
+        gio, glib = daemon.gio, daemon.glib
+        context = glib.MainContext.new()
+        loop = glib.MainLoop.new(context, False)
+        results = {}
+
+        def finished(_bus, _sender, _path, _iface, _signal, parameters):
+            success, transfer, error = parameters.unpack()
+            results[transfer] = (success, error)
+            loop.quit()
+
+        iface = BUS + ".rpm.Rpm"
+        with tempfile.TemporaryFile() as output:
+            fds = gio.UnixFDList.new()
+            index = fds.append(output.fileno())
+            context.push_thread_default()
+            timer = glib.timeout_source_new_seconds(45)
+            timer.set_callback(lambda *_: (loop.quit(), False)[1])
+            subscription = daemon.bus.signal_subscribe(
+                self.owner, iface, "write_to_fd_finished", self.path, None,
+                gio.DBusSignalFlags.NONE, finished)
+            try:
+                reply, _ = daemon.bus.call_with_unix_fd_list_sync(
+                    self.owner, self.path, iface, "list_fd",
+                    glib.Variant("(a{sv}h)", (daemon.options(pairs), index)),
+                    glib.VariantType.new("(s)"), gio.DBusCallFlags.NO_AUTO_START,
+                    15000, fds, None)
+                transfer, = reply.unpack()
+                timer.attach(context)
+                loop.run()
+                success, error = results.get(transfer, (False, "Package inventory transfer timed out."))
+                if not success:
+                    raise RuntimeError(error)
+            finally:
+                timer.destroy()
+                daemon.bus.signal_unsubscribe(subscription)
+                context.pop_thread_default()
+            output.seek(0)
+            result = []
+            for line in output:
+                row = json.loads(line)
+                package = Package.parse(row)
+                if not package.installed:
+                    result.append((package.get_id(), str(row.get("summary", ""))[:600]))
+            return result
 
     def run_goal(self, options, progress):
         """Listen on the same connection, owner and session as the held goal."""
@@ -220,6 +273,24 @@ class Session:
         if errors:
             raise errors[0]
 
+    def repositories(self, *, cached=False):
+        attrs = ["id", "name", "enabled", "pkg_gpgcheck", "repo_gpgcheck",
+                 "baseurl", "metalink", "mirrorlist"]
+        if cached:
+            attrs = ["id", "cache_updated", "metadata_expire"]
+        pairs = {"repo_attrs": ("as", attrs),
+                 "enable_disable": ("s", "enabled" if cached else "all"),
+                 "interactive": ("b", False)}
+        rows, = self.call("rpm.Repo", "list", "(a{sv})", (self.daemon.options(pairs),), "(aa{sv})")
+        return [row for row in rows if isinstance(row.get("id"), str) and REPO.fullmatch(row["id"])]
+
+    def set_repository_enabled(self, repo_id, enabled):
+        if not REPO.fullmatch(repo_id):
+            raise ValueError("Invalid repository ID.")
+        options = self.daemon.options({"interactive": ("b", True)})
+        self.call("rpm.Repo", "enable_with_options" if enabled else "disable_with_options",
+                  "(asa{sv})", ([repo_id], options), "()", timeout=120000, interactive=True)
+
     def checked_repositories(self):
         pairs = {"repo_attrs": ("as", ["id", "pkg_gpgcheck"]),
                  "enable_disable": ("s", "enabled"), "interactive": ("b", False)}
@@ -256,15 +327,17 @@ def inventory(daemon, *, updates=False):
     return BACKEND, installed, available, warning
 
 
-def read_system(daemon, *, updates=False, repositories=False):
+def read_system(daemon, *, updates=False, repositories=False, browse=False):
     domains = {"repository_capability": ("complete", True, "")}
     try:
         with daemon.session() as session:
             installed = session.packages("installed")
+            latest = session.packages("installed", limit_latest=True) if browse else ()
         if not installed or not all(row.installed for row in installed):
             raise RuntimeError("DNF5 did not return the installed RPM inventory.")
         domains["inventory"] = ("complete", {"backend": BACKEND,
-                                             "ids": sorted({r.get_id() for r in installed})}, "")
+                                             "ids": sorted({r.get_id() for r in installed}),
+                                             "latest": sorted({r.get_id() for r in latest})}, "")
     except Exception as exc:
         domains["inventory"] = ("unavailable", None, "DNF5 inventory: " + str(exc))
     if repositories:
@@ -276,6 +349,22 @@ def read_system(daemon, *, updates=False, repositories=False):
             domains["repositories"] = ("complete", {}, "")
         except Exception as exc:
             domains["repositories"] = ("unavailable", None, "Repository refresh: " + str(exc))
+    if browse:
+        try:
+            with daemon.session() as session:
+                domains["repo_list"] = ("complete", session.repositories(), "")
+        except Exception as exc:
+            domains["repo_list"] = ("unavailable", None, "DNF5 repository list: " + str(exc))
+        try:
+            with daemon.session(available=True) as session:
+                records = session.packages("available", limit_latest=True, bulk=True)
+                trusted = session.checked_repositories()
+                with suppress(Exception):
+                    cache = session.repositories(cached=True)
+                    domains["repo_cache"] = ("complete", {row["id"]: row for row in cache}, "")
+            domains["available"] = ("complete", {"records": records, "trusted": sorted(trusted)}, "")
+        except Exception as exc:
+            domains["available"] = ("unavailable", None, "Cached DNF5 packages: " + str(exc))
     if updates:
         try:
             with daemon.session(available=True) as session:

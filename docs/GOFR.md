@@ -1,4 +1,4 @@
-# Strata Appstore · developer preview
+# Strata Software · developer preview
 
 ### Source
 

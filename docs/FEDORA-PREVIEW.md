@@ -1,4 +1,4 @@
-# Strata Appstore · Fedora 45 x86-64 preview
+# Strata Software · Fedora 45 x86-64 preview
 
 Use the Linux bundle artifact from the successful [App Store CI run](https://github.com/GlitchSlayed/Strata-Appstore/actions/workflows/app-store-ci.yml) for your source commit. Extract the artifact ZIP, verify the tarball with `sha256sum -c SHA256SUMS`, and extract the tarball. Run this as a normal user:
 
@@ -16,7 +16,7 @@ The App Store CI workflow builds the Fedora 45 x86-64 RPM from the Linux
 bundle verified earlier in the same run. The Fedora job checks the RPM
 metadata and payload, installs it in a disposable Fedora container, and
 runs the command-line help and native dependency probe. Download the
-`strata-appstore-fedora-45-x86_64` artifact and run
+`strata-software-fedora-45-x86_64` artifact and run
 `sha256sum -c SHA256SUMS` after extracting it.
 
 Run App Store CI manually with **Run workflow** to build an artifact.
@@ -31,13 +31,13 @@ To build locally on Fedora 45, use the bundle and the pinned SDK that built it:
 ```sh
 top="$(mktemp -d)"
 /usr/bin/python3 tools/stage_fedora_preview.py /path/to/bundle /path/to/flutter "$top/SOURCES"
-rpmbuild --define "_topdir $top" -bb packaging/fedora/strata-appstore-preview.spec
+rpmbuild --define "_topdir $top" -bb packaging/fedora/strata-software.spec
 ```
 
 The staging script uses the build's Flutter notices and the pinned SDK's
-engine license. The package installs the `strata-appstore-preview` launcher
+engine license. The package installs the `strata-software` launcher
 and includes its runtime libraries and license notices. For a browse-only
-session, run `strata-appstore-preview --read-only`. See [GOFR.md](GOFR.md)
+session, run `strata-software --read-only`. See [GOFR.md](GOFR.md)
 for runtime requirements and [transaction limits](GOFR-transactions.md)
 before applying package changes.
 
