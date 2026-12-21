@@ -651,7 +651,8 @@ class CatalogPageState extends State<CatalogPage> {
                       as RecordMap?,
             ),
           for (final receipt in catalog.receipts)
-            if (source == 'all' || source == receipt['provider'])
+            if (receipt['provider'] != 'repositories' &&
+                (source == 'all' || source == receipt['provider']))
               _OperationReceipt(catalog: catalog, receipt: receipt),
           for (final provider in _visibleProviders)
             Padding(
@@ -1061,7 +1062,8 @@ class _Sources extends StatelessWidget {
           ),
         ],
       for (final receipt in catalog.receipts)
-        _OperationReceipt(catalog: catalog, receipt: receipt),
+        if (receipt['provider'] != 'repositories')
+          _OperationReceipt(catalog: catalog, receipt: receipt),
       const SizedBox(height: 24),
       if (catalog.transactionWarning case final String warning) Text(warning),
       Text(

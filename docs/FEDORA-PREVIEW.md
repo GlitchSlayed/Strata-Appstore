@@ -3,9 +3,9 @@
 Use the Linux bundle artifact from the successful [Strata Software CI run](https://github.com/GlitchSlayed/Strata-Appstore/actions/workflows/app-store-ci.yml) for your source commit. Extract the artifact ZIP, verify the tarball with `sha256sum -c SHA256SUMS`, and extract the tarball. Run this as a normal user:
 
 ```sh
-./bundle/gofr-app-center
+./bundle/strata-software
 # Optional: disable all package actions for this session.
-./bundle/gofr-app-center --read-only
+./bundle/strata-software --read-only
 ```
 
 No installed copy of Strata Software or repository change is required to use the portable build. Fedora RPM discovery still needs the official DNF5 daemon and its matching Fedora authorization policy. Normal launches offer reviewed changes for supported sources, not automatic package changes. The Fedora RPM is an unsigned development package, not an official Fedora build. Use the portable bundle if your existing verification policy does not trust it. Keep that policy unchanged.

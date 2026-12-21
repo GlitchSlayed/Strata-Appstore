@@ -30,7 +30,7 @@ Future<void> main(List<String> args) async {
           : args.contains('--updates')
           ? 2
           : args.contains('--packages')
-          ? 4
+          ? 3
           : 0,
     ),
   );

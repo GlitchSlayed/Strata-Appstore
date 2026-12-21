@@ -616,7 +616,8 @@ class Catalog:
         rows = [dict(row, **cache.get(row["id"], {}), packages=counts.get(row["id"], 0))
                 for row in repos["data"] or ()]
         return {"rows": rows, "state": repos["state"], "warning": repos["warning"],
-                "refresh": self.system_snapshot("repositories")}
+                "refresh": self.system_snapshot("repositories"),
+                "receipt": next((r for r in self.receipts() if r["provider"] == "repositories"), None)}
 
     def package_details(self, key):
         if not isinstance(key, str) or not re.fullmatch(r"package:[a-f0-9]{64}", key):
@@ -719,6 +720,8 @@ class Catalog:
             SELECT s.*, u.checked AS update_checked, u.state AS update_state,
                    u.app_count AS app_updates, u.other_count AS other_updates,
                    u.warning AS update_warning,
+                   EXISTS(SELECT 1 FROM revisions r WHERE r.provider=s.provider || '_packages')
+                       AS has_package_index,
                    (SELECT count(*) FROM package_entries p WHERE p.provider=s.provider
                      AND upgradable=1 AND installed=1
                      AND json_extract(p.details,'$.writable')=1
@@ -1444,8 +1447,19 @@ def repository_module():
 
 
 def enrich_repositories(rows):
+    def public_url(address):
+        try:
+            url = urlsplit(address)
+            return url._replace(netloc=url.netloc.rpartition("@")[2], query="", fragment="").geturl()
+        except ValueError:
+            return ""
+
     helper = repository_module()
     for row in rows:
+        row["revision"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        for field in ("metalink", "mirrorlist"):
+            row[field] = public_url(row.get(field, ""))
+        row["baseurl"] = [public_url(address) for address in row.get("baseurl", ())]
         if row["id"].startswith(helper.PREFIX):
             try:
                 info = helper.managed(row["id"])
@@ -1642,6 +1656,7 @@ class Bridge:
         helper = repository_module()
         lease = None
         submitted = False
+        receipt = None
         response = {"id": ident, "error": "The local repository service could not finish."}
         try:
             lease = native_lock(self.path)
@@ -1685,6 +1700,11 @@ class Bridge:
                     if current.get(repo_id) != before:
                         raise ValueError("This repository changed. Review it again.")
                     managed = (before or {}).get("managed")
+                    if not self.alive.is_set():
+                        raise ValueError("The repository review window closed.")
+                    receipt = {"application": repo_id, "action": operation}
+                    with contextlib.closing(Catalog(self.path)) as db:
+                        db.save_receipt("repositories", "submitted", receipt)
                     submitted = True
                     self.send({"event": "transaction", "phase": "applying", "percentage": None})
                     if entry is not None:
@@ -1710,7 +1730,13 @@ class Bridge:
             response = {"id": ident, "error": "Another Strata Software window is using the package providers."}
         except (ValueError, OSError, GLib.Error) as exc:
             response = {"id": ident, "error": str(exc)[:600], "uncertain": submitted}
+        except Exception:
+            response["uncertain"] = submitted
         finally:
+            if submitted and receipt:
+                with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(Catalog(self.path)) as db:
+                    db.save_receipt("repositories", "uncertain" if "error" in response else "verified",
+                                    receipt | {"message": response.get("error", "")})
             if lease is not None:
                 os.close(lease)
             with self.lock:

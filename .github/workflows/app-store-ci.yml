@@ -90,7 +90,7 @@ jobs:
           set -euo pipefail
           bundle=packages/gofr_app_center/build/linux/x64/release/bundle
           test -s "$bundle/lib/libapp.so"
-          "$bundle/gofr-app-center" --help
+          "$bundle/strata-software" --help
           /usr/bin/python3 -I "$bundle/data/gofr_catalog.py" --probe
           desktop-file-validate "$bundle"/share/applications/*.desktop
 
@@ -108,7 +108,7 @@ jobs:
             local log="$RUNNER_TEMP/strata-$name.log"
             local expected=results-built
             if [[ "$name" == packages ]]; then expected=catalog-ready; fi
-            "$bundle/gofr-app-center" --read-only "$@" > "$log" 2>&1 &
+            "$bundle/strata-software" --read-only "$@" > "$log" 2>&1 &
             local pid=$!
             trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$log"' EXIT
             local window
@@ -183,7 +183,7 @@ jobs:
         shell: bash
     steps:
       - name: Install Fedora build tools
-        run: dnf -y install git rpm-build redhat-rpm-config cpio desktop-file-utils
+        run: dnf -y install git rpm-build redhat-rpm-config cpio desktop-file-utils dbus-daemon
 
       - name: Check out the same source
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -238,7 +238,7 @@ jobs:
             rpm2cpio "$rpm_file" | cpio --extract --make-directories --quiet
           )
           bundle="$extracted/usr/libexec/strata-software"
-          test -x "$bundle/gofr-app-center"
+          test -x "$bundle/strata-software"
           test -f "$bundle/data/gofr_dnf5.py"
           test -f "$bundle/data/gofr_repositories.py"
           test -s "$extracted/usr/share/polkit-1/actions/io.github.GlitchSlayed.StrataSoftware.Repositories.policy"
@@ -278,6 +278,45 @@ jobs:
           cp "$rpm_file" "$distribution/"
           cd "$distribution"
           sha256sum ./*.rpm > SHA256SUMS
+
+      - name: Verify the live Fedora daemon and repository service activation
+        run: |
+          set -euo pipefail
+          export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUNNER_TEMP/strata-system-bus"
+          bus_pid=$(dbus-daemon --system --address="$DBUS_SYSTEM_BUS_ADDRESS" --fork --nopidfile --print-pid)
+          trap 'kill "$bus_pid" 2>/dev/null || true' EXIT
+          dnf -y --refresh makecache
+          /usr/bin/python3 - <<'PYTHON'
+          import sys
+
+          from gi.repository import Gio, GLib
+
+          sys.path.insert(0, "/usr/libexec/strata-software/data")
+          import gofr_dnf5
+          import gofr_repositories
+
+          daemon = gofr_dnf5.Daemon(Gio, GLib)
+          result = gofr_dnf5.read_system(daemon, updates=True, browse=True)["domains"]
+          for domain in ("inventory", "available", "repo_list"):
+              state, data, warning = result[domain]
+              assert state == "complete", (domain, warning)
+              assert data, domain
+          installed = result["inventory"][1]["ids"]
+          available = result["available"][1]["records"]
+          repos = result["repo_list"][1]
+          assert any(row.startswith("rpm;") for row in installed)
+          assert any(row[0].startswith("nano;") for row in available)
+          assert any(row["enabled"] and row["pkg_gpgcheck"] for row in repos)
+          print(f"Read {len(installed)} installed packages, {len(available)} available RPMs and {len(repos)} repositories")
+          print("Update discovery:", result["updates"][0])
+
+          result = daemon.bus.call_sync(
+              gofr_dnf5.DBUS, gofr_dnf5.DBUS_ROOT, gofr_dnf5.DBUS, "StartServiceByName",
+              GLib.Variant("(su)", (gofr_repositories.BUS, 0)), GLib.VariantType.new("(u)"),
+              Gio.DBusCallFlags.NONE, 15000, None)
+          assert result.unpack()[0] in (1, 2)
+          print("Activated the custom repository service through the system bus")
+          PYTHON
 
       - name: Attach the Fedora RPM and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

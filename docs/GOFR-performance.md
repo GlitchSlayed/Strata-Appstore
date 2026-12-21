@@ -27,7 +27,7 @@ Repeat on the same shared host (`measurements/repeat-indexed.json`): median/p95 
 Close other instances of this app. On a desktop with a known fixed refresh rate, start the release binary through the recorder. Choose a new destination for each trace. The tool does not clear caches, change displays, start a package transaction or kill a desktop process. Close its window normally to finish.
 
 ```sh
-/usr/bin/python3 tools/profile_session.py --binary ./bundle/gofr-app-center \
+/usr/bin/python3 tools/profile_session.py --binary ./bundle/strata-software \
   --hz 60 --cache warm --output run-01.json
 /usr/bin/python3 tools/profile_session.py --analyze run-01.json
 ```

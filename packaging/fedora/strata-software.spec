@@ -36,12 +36,12 @@ dependency notices are installed alongside the application.
 
 %install
 install -d %{buildroot}%{_libexecdir}/strata-software
-cp -a bundle/gofr-app-center bundle/lib bundle/data \
+cp -a bundle/strata-software bundle/lib bundle/data \
   %{buildroot}%{_libexecdir}/strata-software
 install -d %{buildroot}%{_bindir}
 cat > %{buildroot}%{_bindir}/strata-software <<'EOF'
 #!/bin/sh
-exec /usr/libexec/strata-software/gofr-app-center "$@"
+exec /usr/libexec/strata-software/strata-software "$@"
 EOF
 chmod 0755 %{buildroot}%{_bindir}/strata-software
 ln -s strata-software %{buildroot}%{_bindir}/strata-appstore-preview
@@ -49,9 +49,8 @@ install -Dpm0644 repositories/*.service -t %{buildroot}%{_datadir}/dbus-1/system
 install -Dpm0644 repositories/*.conf -t %{buildroot}%{_datadir}/dbus-1/system.d
 install -Dpm0644 repositories/*.policy -t %{buildroot}%{_datadir}/polkit-1/actions
 install -d %{buildroot}%{_datadir}/applications
-sed -e 's/^Exec=.*/Exec=strata-software/' \
-    bundle/share/applications/io.github.GlitchSlayed.GofrAppCenter.desktop \
-    > %{buildroot}%{_datadir}/applications/io.github.GlitchSlayed.GofrAppCenter.desktop
+install -pm0644 bundle/share/applications/io.github.GlitchSlayed.GofrAppCenter.desktop \
+  %{buildroot}%{_datadir}/applications/io.github.GlitchSlayed.GofrAppCenter.desktop
 install -Dpm0644 \
   bundle/share/icons/hicolor/scalable/apps/io.github.GlitchSlayed.GofrAppCenter.svg \
   %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.GlitchSlayed.GofrAppCenter.svg

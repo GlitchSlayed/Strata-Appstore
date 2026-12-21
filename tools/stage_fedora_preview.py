@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
 
     required = (
-        "gofr-app-center", "lib/libapp.so", "data/gofr_catalog.py",
+        "strata-software", "lib/libapp.so", "data/gofr_catalog.py",
         "data/gofr_transactions.py", "data/gofr_dnf5.py", "data/gofr_repositories.py",
         "data/flutter_assets/NOTICES.Z",
     )

@@ -23,6 +23,7 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
   static const chooser = MethodChannel('strata-software/repository-file');
   final query = TextEditingController();
   List<RecordMap> rows = [];
+  RecordMap? receipt;
   var filter = 'all';
   String? warning, outcome;
   int revision = -1, serial = 0;
@@ -66,6 +67,7 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
       setState(() {
         rows = (result['rows'] as List).cast<RecordMap>();
         fresh = result['state'] == 'complete';
+        receipt = result['receipt'] as RecordMap?;
         final refresh = result['refresh'] as RecordMap;
         warning = [
           result['warning'],
@@ -103,6 +105,9 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
     try {
       final path = await chooser.invokeMethod<String>('choose');
       if (path == null || !mounted) return;
+      if (await FileSystemEntity.type(path) != FileSystemEntityType.file) {
+        throw const FormatException('Choose a regular .repo file.');
+      }
       final file = await File(path).open();
       late final Uint8List data;
       try {
@@ -122,6 +127,7 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
         final accepted = await _review('add', entry['id'] as String, entry);
         if (!accepted) return;
         await catalog.waitForRefresh();
+        if (mounted) await _load();
       }
     } catch (error) {
       if (mounted) setState(() => outcome = error.toString());
@@ -240,6 +246,7 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
     final managed = (row['managed'] as RecordMap?)?['entry'] as RecordMap?;
     return ExpansionTile(
       key: ValueKey(id),
+      shape: MediaQuery.highContrastOf(context) ? null : const RoundedRectangleBorder(),
       initiallyExpanded: widget.initialRepo == id,
       title: Text(
         (row['name'] as String?)?.isNotEmpty == true
@@ -323,7 +330,7 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
         padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
         children: [
           Text(
-            'Repositories',
+            catalog.usesDnf5 ? 'DNF Repositories' : 'Repositories',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 12),
@@ -394,6 +401,13 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Semantics(liveRegion: true, child: Text(outcome!)),
+              ),
+            if (receipt case final RecordMap result when outcome == null)
+              ListTile(
+                title: Text('Last change · ${result['application']}'),
+                subtitle: Text(result['state'] == 'verified'
+                    ? 'Repository configuration verified.'
+                    : 'Completion could not be verified. Review the current configuration before retrying.'),
               ),
             if (matches.isEmpty && !loading && !catalog.busy)
               const Padding(

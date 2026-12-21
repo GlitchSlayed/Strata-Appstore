@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/store/repositories_page.dart';
+import 'package:gofr_app_center/store/store_theme.dart';
 import 'package:gofr_app_center/store/transaction_review.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yaru/yaru.dart';
@@ -71,7 +72,7 @@ class _PackagesPageState extends State<PackagesPage> {
     });
     try {
       final result = await widget.catalog.send('packages', {
-        'text': search.text.takePackageQuery(),
+        'text': String.fromCharCodes(search.text.trim().runes.take(256)),
         'view': view,
         'source': widget.repository.isEmpty ? source : 'system',
         'repo': widget.repository,
@@ -98,6 +99,7 @@ class _PackagesPageState extends State<PackagesPage> {
   Widget build(BuildContext context) {
     final repo = widget.repository;
     final catalog = widget.catalog;
+    final theme = Theme.of(context);
     return YaruDetailPage(
       appBar: YaruWindowTitleBar(
         border: BorderSide.none,
@@ -111,6 +113,12 @@ class _PackagesPageState extends State<PackagesPage> {
                 : () => catalog.refresh(updates: view == 'updates'),
             icon: const Icon(YaruIcons.refresh),
             tooltip: 'Refresh local package data',
+          ),
+          YaruIconButton(
+            onPressed: !catalog.ready || catalog.busy || catalog.transactionBusy ||
+                !catalog.canRefreshRepositories ? null : catalog.refreshRepositories,
+            icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+            tooltip: 'Refresh repositories',
           ),
         ],
       ),
@@ -156,6 +164,12 @@ class _PackagesPageState extends State<PackagesPage> {
                       ChoiceChip(
                         selected: view == value,
                         label: Text(label),
+                        showCheckmark: false,
+                        side: MediaQuery.highContrastOf(context) ? null : BorderSide.none,
+                        backgroundColor: theme.storeSurface,
+                        selectedColor: theme.colorScheme.secondaryContainer,
+                        labelStyle: TextStyle(color: view == value
+                            ? theme.colorScheme.onSecondaryContainer : theme.colorScheme.onSurface),
                         onSelected: (_) {
                           debounce?.cancel();
                           setState(() => view = value);
@@ -228,10 +242,6 @@ class _PackagesPageState extends State<PackagesPage> {
       ),
     );
   }
-}
-
-extension on String {
-  String takePackageQuery() => String.fromCharCodes(trim().runes.take(256));
 }
 
 String packageLocation(RecordMap row) {

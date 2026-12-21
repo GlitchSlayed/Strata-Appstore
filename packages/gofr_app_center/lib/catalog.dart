@@ -67,6 +67,7 @@ class Catalog extends ChangeNotifier {
           source['provider'] != 'system' ||
           (rpmBackend == 'dnf5daemon') == (source['backend'] == 'dnf5daemon');
       if (backendMatches &&
+          source['has_package_index'] != 0 &&
           synced is int &&
           synced <= now &&
           now - synced < ttl) {
@@ -91,7 +92,8 @@ class Catalog extends ChangeNotifier {
         .where((row) => row['provider'] == 'system')
         .firstOrNull;
     final health = system?['health'] as RecordMap?;
-    return (health?['repository_capability'] as RecordMap?)?['state'] !=
+    final flatpak = sources.any((row) => row['provider'] == 'flatpak');
+    return flatpak || (health?['repository_capability'] as RecordMap?)?['state'] !=
         'unsupported';
   }
 

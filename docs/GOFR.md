@@ -12,16 +12,16 @@ Use Linux x86-64, **Flutter 3.50.3 stable / Dart 3.14.3** and Flutter's Linux de
 
 ```sh
 bash tools/build_gofr.sh
-packages/gofr_app_center/build/linux/x64/release/bundle/gofr-app-center
+packages/gofr_app_center/build/linux/x64/release/bundle/strata-software
 ```
 
 The runtime needs GTK3, libhandy 1, Python 3.10+ at `/usr/bin/python3`, SQLite with JSON and FTS5, PyGObject, and GI typelibs AppStream 1.0 and Flatpak 1.0. The Fedora RPM requires the official DNF5 daemon (5.4.8 or newer) and its distribution-supplied Polkit policies. Other distributions use PackageKitGlib 1.0 and their PackageKit service. An absent selected service is reported, not silently substituted. A populated distribution AppStream catalog supplies package-to-application metadata. A Flatpak catalog also requires an existing installation with a populated remote AppStream cache. No repository is added for you. The Linux runner itself needs a graphical session. A built bundle can be used in place with no desktop installation:
 
 ```sh
 cd bundle
-./gofr-app-center --help
+./strata-software --help
 /usr/bin/python3 -I data/gofr_catalog.py --probe
-./gofr-app-center
+./strata-software
 ```
 
 First-launch alternatives: `--search inkscape`, `--installed`, `--updates`, or `--packages`. Add `--read-only` to browse without enabling any package operations. If an instance already owns the desktop application ID, launch requests focus that window. Ctrl+F searches, Esc goes back or clears search, Alt+Left and mouse Back return from a detail page, Ctrl+Q exits. The optional desktop file and icon are under `share/`; distributors should export them under the XDG data prefix and provide the executable on PATH without separating it from its data and lib directories.
