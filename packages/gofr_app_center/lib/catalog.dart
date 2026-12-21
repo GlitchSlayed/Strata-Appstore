@@ -93,8 +93,9 @@ class Catalog extends ChangeNotifier {
         .firstOrNull;
     final health = system?['health'] as RecordMap?;
     final flatpak = sources.any((row) => row['provider'] == 'flatpak');
-    return flatpak || (health?['repository_capability'] as RecordMap?)?['state'] !=
-        'unsupported';
+    return flatpak ||
+        (health?['repository_capability'] as RecordMap?)?['state'] !=
+            'unsupported';
   }
 
   DateTime? _lastUpdateRequest;
@@ -300,6 +301,9 @@ class Catalog extends ChangeNotifier {
 
   Future<void> refreshRepositories() =>
       _startRefresh('refresh_repositories', const {}, updates: true);
+
+  Future<void> loadPackageAvailability() =>
+      _startRefresh('load_package_availability', const {});
 
   Future<void> waitForRefresh() async {
     final deadline = DateTime.now().add(const Duration(minutes: 2));

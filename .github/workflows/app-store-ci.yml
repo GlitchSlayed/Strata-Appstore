@@ -260,7 +260,10 @@ jobs:
           fi
           dnf -y install "$rpm_file"
           if [[ -d "$legacy" ]]; then
-            ! rpm -q strata-appstore-preview
+            if rpm -q strata-appstore-preview; then
+              echo 'The previous RPM is still installed.' >&2
+              exit 1
+            fi
             /usr/bin/python3 -I /usr/libexec/strata-software/data/gofr_catalog.py --serve --read-only </dev/null
             test "$cache" -ef "$RUNNER_TEMP/strata-before/catalog"
           fi
@@ -279,12 +282,36 @@ jobs:
           cd "$distribution"
           sha256sum ./*.rpm > SHA256SUMS
 
+      - name: Attach the Fedora RPM and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: strata-software-fedora-45-x86_64
+          path: ${{ runner.temp }}/strata-fedora
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify the live Fedora daemon and repository service activation
         run: |
           set -euo pipefail
-          export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUNNER_TEMP/strata-system-bus"
-          bus_pid=$(dbus-daemon --system --address="$DBUS_SYSTEM_BUS_ADDRESS" --fork --nopidfile --print-pid)
-          trap 'kill "$bus_pid" 2>/dev/null || true' EXIT
+          install -d /run/dbus
+          if [[ ! -s /etc/machine-id ]]; then
+            tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
+          fi
+          bus_pid=$(dbus-daemon --system --fork --nopidfile --print-pid)
+          daemon_pid=
+          trap 'if [[ -n "$daemon_pid" ]]; then kill "$daemon_pid" 2>/dev/null || true; fi; kill "$bus_pid" 2>/dev/null || true' EXIT
+          /usr/sbin/dnf5daemon-server >"$RUNNER_TEMP/strata-dnf5.log" 2>&1 &
+          daemon_pid=$!
+          for attempt in {1..30}; do
+            if /usr/bin/python3 -c 'from gi.repository import Gio; b=Gio.bus_get_sync(Gio.BusType.SYSTEM); p=Gio.DBusProxy.new_sync(b,Gio.DBusProxyFlags.DO_NOT_AUTO_START,None,"org.rpm.dnf.v0","/org/rpm/dnf/v0","org.rpm.dnf.v0.SessionManager",None); assert p.get_name_owner()' 2>/dev/null; then
+              break
+            fi
+            if ! kill -0 "$daemon_pid" || [[ $attempt == 30 ]]; then
+              cat "$RUNNER_TEMP/strata-dnf5.log"
+              exit 1
+            fi
+            sleep 0.3
+          done
           dnf -y --refresh makecache
           /usr/bin/python3 - <<'PYTHON'
           import sys
@@ -318,13 +345,6 @@ jobs:
           print("Activated the custom repository service through the system bus")
           PYTHON
 
-      - name: Attach the Fedora RPM and checksum
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: strata-software-fedora-45-x86_64
-          path: ${{ runner.temp }}/strata-fedora
-          if-no-files-found: error
-          retention-days: 14
 
   publish-rpm:
     name: Publish the tagged RPM preview

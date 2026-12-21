@@ -414,6 +414,20 @@ class ProviderTests(unittest.TestCase):
         pk.Client.new().get_packages.assert_not_called()
         pk.Client.new().refresh_cache.assert_not_called()
 
+    def test_packagekit_positive_installed_capability_allows_available_filter(self):
+        pk = fake_pk(backend="aptcc")
+        pk.FilterEnum.NOT_INSTALLED = 3
+        client = pk.Client.new()
+        installed = client.get_packages.return_value
+        available = client.get_updates.return_value
+        available.get_package_array.return_value[0].get_summary.return_value = "Packaged calculator"
+        client.get_packages.side_effect = (installed, available)
+        state, data, warning = gc.read_packagekit(pk, browse=True)["domains"]["available"]
+        self.assertEqual((state, warning), ("complete", ""))
+        self.assertEqual(data["records"], [("gnome-calculator;47;x86_64;updates", "Packaged calculator")])
+        self.assertEqual([call.args[0] for call in client.get_packages.call_args_list], [4, 8])
+        client.refresh_cache.assert_not_called()
+
     def test_packagekit_explicit_refresh_obeys_advertised_role(self):
         pk = fake_pk(backend="aptcc")
         result = gc.read_packagekit(pk, updates=True, repositories=True)

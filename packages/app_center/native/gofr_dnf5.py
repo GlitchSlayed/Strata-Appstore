@@ -292,11 +292,12 @@ class Session:
                   "(asa{sv})", ([repo_id], options), "()", timeout=120000, interactive=True)
 
     def checked_repositories(self):
-        pairs = {"repo_attrs": ("as", ["id", "pkg_gpgcheck"]),
+        pairs = {"repo_attrs": ("as", ["id", "pkg_gpgcheck", "repo_gpgcheck"]),
                  "enable_disable": ("s", "enabled"), "interactive": ("b", False)}
         rows, = self.call("rpm.Repo", "list", "(a{sv})", (self.daemon.options(pairs),), "(aa{sv})")
         return frozenset(r["id"] for r in rows if isinstance(r.get("id"), str)
-                         and REPO.fullmatch(r["id"]) and r.get("pkg_gpgcheck") is True)
+                         and REPO.fullmatch(r["id"]) and r.get("pkg_gpgcheck") is True
+                         and (not r["id"].startswith("strata-software-") or r.get("repo_gpgcheck") is True))
 
 
 def inventory(daemon, *, updates=False):

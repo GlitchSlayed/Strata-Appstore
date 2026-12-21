@@ -32,6 +32,7 @@ class _PackagesPageState extends State<PackagesPage> {
   var source = 'all';
   int request = 0;
   int revision = -1;
+  bool requestedAvailability = false;
   Timer? debounce;
   bool more = false, loading = false;
   String? error, generation;
@@ -56,7 +57,18 @@ class _PackagesPageState extends State<PackagesPage> {
       revision = widget.catalog.revision;
       if (debounce?.isActive != true) unawaited(_load());
     }
+    if (view == 'available') _loadAvailability();
     setState(() {});
+  }
+
+  void _loadAvailability() {
+    final catalog = widget.catalog;
+    if (catalog.usesDnf5 || catalog.busy || !catalog.ready || source == 'flatpak'
+        || requestedAvailability) return;
+    requestedAvailability = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(catalog.loadPackageAvailability());
+    });
   }
 
   Future<void> _load({bool append = false}) async {
@@ -110,13 +122,20 @@ class _PackagesPageState extends State<PackagesPage> {
           YaruIconButton(
             onPressed: catalog.busy || catalog.transactionBusy || !catalog.ready
                 ? null
+                : view == 'available' && !catalog.usesDnf5 && source != 'flatpak'
+                ? catalog.loadPackageAvailability
                 : () => catalog.refresh(updates: view == 'updates'),
             icon: const Icon(YaruIcons.refresh),
             tooltip: 'Refresh local package data',
           ),
           YaruIconButton(
-            onPressed: !catalog.ready || catalog.busy || catalog.transactionBusy ||
-                !catalog.canRefreshRepositories ? null : catalog.refreshRepositories,
+            onPressed:
+                !catalog.ready ||
+                    catalog.busy ||
+                    catalog.transactionBusy ||
+                    !catalog.canRefreshRepositories
+                ? null
+                : catalog.refreshRepositories,
             icon: const Icon(Icons.cloud_sync_outlined, size: 18),
             tooltip: 'Refresh repositories',
           ),
@@ -165,17 +184,25 @@ class _PackagesPageState extends State<PackagesPage> {
                         selected: view == value,
                         label: Text(label),
                         showCheckmark: false,
-                        side: MediaQuery.highContrastOf(context) ? null : BorderSide.none,
+                        side: MediaQuery.highContrastOf(context)
+                            ? null
+                            : BorderSide.none,
                         backgroundColor: theme.storeSurface,
                         selectedColor: theme.colorScheme.secondaryContainer,
-                        labelStyle: TextStyle(color: view == value
-                            ? theme.colorScheme.onSecondaryContainer : theme.colorScheme.onSurface),
+                        labelStyle: TextStyle(
+                          color: view == value
+                              ? theme.colorScheme.onSecondaryContainer
+                              : theme.colorScheme.onSurface,
+                        ),
                         onSelected: (_) {
                           debounce?.cancel();
                           setState(() => view = value);
                           unawaited(_load());
-                          if (value == 'updates')
+                          if (value == 'updates') {
                             unawaited(catalog.checkUpdatesIfDue());
+                          } else if (value == 'available') {
+                            _loadAvailability();
+                          }
                         },
                       ),
                     if (repo.isEmpty)
@@ -194,6 +221,7 @@ class _PackagesPageState extends State<PackagesPage> {
                           debounce?.cancel();
                           setState(() => source = value);
                           unawaited(_load());
+                          if (view == 'available') _loadAvailability();
                         },
                       ),
                   ],

@@ -58,6 +58,20 @@ class Fixture extends Catalog {
   static const fakeTicket = 'test-only-never-native-commit-000';
   final terms = <String>[];
   final delayed = Completer<RecordMap>();
+  static const kernelPackage = <String, dynamic>{
+    'id': 'package:kernel-6.13',
+    'name': 'kernel',
+    'package_id': 'kernel;6.13;x86_64;installed:fedora',
+    'version': '6.13',
+    'arch': 'x86_64',
+    'origin': 'fedora',
+    'provider': 'system',
+    'kind': 'rpm',
+    'scope': 'system:x86_64',
+    'installed': true,
+    'update': '6.14',
+    'writable': false,
+  };
   static const examples = [
     ('GIMP', 'Retouch photos and create original artwork.', 'gimp'),
     (
@@ -102,21 +116,14 @@ class Fixture extends Catalog {
         return {'started': false};
       case 'packages':
         return {
-          'rows': <RecordMap>[
-            {
-              'name': 'kernel',
-              'version': '6.13',
-              'arch': 'x86_64',
-              'origin': 'updates',
-              'provider': 'system',
-              'kind': 'rpm',
-              'scope': 'system:x86_64',
-              'installed': true,
-              'update': '6.14',
-            },
-          ],
+          'rows': <RecordMap>[kernelPackage],
           'more': false,
         };
+      case 'package_details':
+        return {
+          'variants': <RecordMap>[kernelPackage],
+        };
+      case 'load_package_availability':
       case 'refresh_repositories':
       case 'recheck_operation':
         return {'started': false};
@@ -940,6 +947,20 @@ void main() {
       expect(find.text('kernel'), findsOneWidget);
     },
   );
+
+  testWidgets('Packages opens an exact package without AppStream metadata', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(tester);
+    await tester.tap(find.text('Packages').first);
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('packages'));
+    await tester.tap(find.text('kernel'));
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('package_details'));
+    expect(find.text('kernel;6.13;x86_64;installed:fedora'), findsOneWidget);
+    expect(find.text('Review removal'), findsNothing);
+  });
 
   testWidgets('Uncertain outcomes offer a read-only installed-state check', (
     tester,

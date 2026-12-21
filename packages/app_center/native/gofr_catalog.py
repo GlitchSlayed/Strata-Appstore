@@ -351,7 +351,7 @@ class Catalog:
             adapter = collection.get("adapter")
             if (previous_backend and new_backend != previous_backend or
                     previous_adapter and adapter and previous_adapter != adapter):
-                self.db.execute("DELETE FROM system_snapshots WHERE domain IN ('inventory','updates','repositories','repo_list','available')")
+                self.db.execute("DELETE FROM system_snapshots WHERE domain IN ('inventory','updates','repositories','repo_list','repo_cache','available')")
                 self.db.execute("DELETE FROM update_state WHERE provider='system'")
             previous_repos = self.system_snapshot("repo_list")
             previous_repo_refresh = self.system_snapshot("repositories")
@@ -898,7 +898,7 @@ def candidate_rows(ids, *, checked_repos=None):
     return [candidate for matches in grouped.values() for candidate in matches], ambiguous
 
 
-def collect_system(backend, *, updates=False, repositories=False):
+def collect_system(backend, *, updates=False, repositories=False, browse_packagekit=False):
     adapter = backend
     domains = {}
     try:
@@ -935,13 +935,15 @@ def collect_system(backend, *, updates=False, repositories=False):
                         warning = "DNF5 reported competing exact update candidates."
                     result["domains"]["updates"] = (state, candidates, warning)
         else:
-            result = read_packagekit(updates=updates, repositories=repositories, browse=True)
+            result = read_packagekit(updates=updates, repositories=repositories,
+                                     browse=browse_packagekit or repositories)
         backend = result["backend"]
         domains.update(result["domains"])
     except Exception as exc:
         warning = str(exc)
         domains["inventory"] = ("unavailable", None, warning)
-        domains["available"] = ("unavailable", None, warning)
+        if adapter == "dnf5daemon" or browse_packagekit or repositories:
+            domains["available"] = ("unavailable", None, warning)
         if adapter == "dnf5daemon":
             domains["repo_list"] = ("unavailable", None, warning)
         if updates:
@@ -1109,12 +1111,16 @@ def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False)
         domains["inventory"] = ("unavailable", None, str(exc))
     if browse:
         available = getattr(pk.FilterEnum, "NOT_INSTALLED", None)
+        installed_filter = 1 << int(pk.FilterEnum.INSTALLED)
+        # PackageKit backends such as apt advertise the positive filter
+        # capability and accept its negated variant on a GetPackages request.
         if (available is None or not packagekit_supports(props, pk, "GET_PACKAGES")
-                or not int(props.filters) & (1 << int(available))):
+                or not int(props.filters) & (installed_filter | (1 << int(available)))):
             domains["available"] = ("unsupported", None, "This PackageKit backend does not list available packages.")
         else:
             try:
-                with deadline() as cancel:
+                bulk_deadline = packagekit_read_deadline(90) if native else contextlib.nullcontext()
+                with bulk_deadline as cancel:
                     packages = packagekit_result(pk, client.get_packages, 1 << int(available),
                                                  cancel).get_package_array()
                     records = [(packagekit_identity(pkg)[0], plain(pkg.get_summary(), 600))
@@ -1525,7 +1531,7 @@ class Bridge:
         self.alive = threading.Event()
         self.alive.set()
 
-    def refresh(self, updates=False, only=None, repositories=False, recheck=False):
+    def refresh(self, updates=False, only=None, repositories=False, recheck=False, browse_packagekit=False):
         with self.lock:
             if self.refreshing or self.operation is not None:
                 return False
@@ -1549,7 +1555,7 @@ class Bridge:
             self.repo_review = None
             self.refreshing.update(providers)
         for provider, collect in providers.items():
-            threading.Thread(target=self._refresh, args=(provider, collect, updates, repositories, recheck),
+            threading.Thread(target=self._refresh, args=(provider, collect, updates, repositories, recheck, browse_packagekit),
                              daemon=True, name="catalog-" + provider).start()
         return bool(providers)
 
@@ -1849,13 +1855,14 @@ class Bridge:
             self.reviews.invalidate()
         self.catalog.close()
 
-    def _refresh(self, provider, collect, updates, repositories=False, recheck=False):
+    def _refresh(self, provider, collect, updates, repositories=False, recheck=False,
+                 browse_packagekit=False):
         started = time.perf_counter()
         try:
             with contextlib.closing(Catalog(self.path)) as db:
                 try:
                     if provider == "system" and self.managed_system:
-                        read = collect(updates=updates, **({"repositories": True} if repositories else {}))
+                        read = collect(updates=updates, repositories=repositories, browse_packagekit=browse_packagekit)
                     elif provider == "flatpak" and self.managed_system:
                         read = collect(updates=updates, repositories=repositories)
                     else:
@@ -1968,6 +1975,8 @@ class Bridge:
                                                message.get("generation"))
         if op == "refresh_repositories":
             return {"started": self.refresh(updates=True, repositories=True)}
+        if op == "load_package_availability":
+            return {"started": self.refresh(only="system", browse_packagekit=True)}
         if op == "recheck_operation":
             provider = message.get("provider")
             if provider not in ("system", "flatpak"):

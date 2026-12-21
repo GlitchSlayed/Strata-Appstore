@@ -246,7 +246,9 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
     final managed = (row['managed'] as RecordMap?)?['entry'] as RecordMap?;
     return ExpansionTile(
       key: ValueKey(id),
-      shape: MediaQuery.highContrastOf(context) ? null : const RoundedRectangleBorder(),
+      shape: MediaQuery.highContrastOf(context)
+          ? null
+          : const RoundedRectangleBorder(),
       initiallyExpanded: widget.initialRepo == id,
       title: Text(
         (row['name'] as String?)?.isNotEmpty == true
@@ -405,9 +407,11 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
             if (receipt case final RecordMap result when outcome == null)
               ListTile(
                 title: Text('Last change · ${result['application']}'),
-                subtitle: Text(result['state'] == 'verified'
-                    ? 'Repository configuration verified.'
-                    : 'Completion could not be verified. Review the current configuration before retrying.'),
+                subtitle: Text(
+                  result['state'] == 'verified'
+                      ? 'Repository configuration verified.'
+                      : 'Completion could not be verified. Review the current configuration before retrying.',
+                ),
               ),
             if (matches.isEmpty && !loading && !catalog.busy)
               const Padding(
