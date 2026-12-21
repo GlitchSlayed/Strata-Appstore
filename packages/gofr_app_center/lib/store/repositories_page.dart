@@ -173,12 +173,9 @@ class _RepositoriesPageState extends State<RepositoriesPage> {
                 ],
                 const SizedBox(height: 12),
                 Text(switch (operation) {
-                  'add' || 'edit' =>
-                    'The repository will be saved disabled. Package and metadata signature verification use existing system trust.',
-                  'enable' when proposed != null =>
-                    'DNF will use this source after it is enabled. Refresh repositories to check the metadata. If its signature is unfamiliar, the refresh can fail until an administrator configures system trust.',
-                  'delete' =>
-                    'This removes the repository configuration. Installed packages remain installed.',
+                  'add' || 'edit' => 'The repository will be saved disabled. Package and metadata signature verification use existing system trust.',
+                  'enable' when proposed != null => 'DNF will use this source after it is enabled. Refresh repositories to check the metadata. If its signature is unfamiliar, the refresh can fail until an administrator configures system trust.',
+                  'delete' => 'This removes the repository configuration. Installed packages remain installed.',
                   'disable' =>
                     'This repository will stop supplying packages and updates.',
                   _ => 'DNF will use this repository after it is enabled.',

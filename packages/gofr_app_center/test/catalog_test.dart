@@ -100,14 +100,19 @@ class Fixture extends Catalog {
           });
         }
         return {'started': false};
-      case 'system_updates':
+      case 'packages':
         return {
           'rows': <RecordMap>[
             {
               'name': 'kernel',
               'version': '6.13',
               'arch': 'x86_64',
-              'repo': 'updates',
+              'origin': 'updates',
+              'provider': 'system',
+              'kind': 'rpm',
+              'scope': 'system:x86_64',
+              'installed': true,
+              'update': '6.14',
             },
           ],
           'more': false,
@@ -192,7 +197,7 @@ class Fixture extends Catalog {
         };
       case 'plan_updates':
         return {
-          'application': '2 app updates',
+          'application': '2 software updates',
           'backend': '',
           'provider': 'batch',
           'scope': '',
@@ -926,12 +931,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(fixture.operations, contains('refresh_repositories'));
 
-      final packages = find.text('Other system packages');
+      final packages = find.text('Package and runtime updates');
       await tester.ensureVisible(packages);
       await tester.pumpAndSettle();
       await tester.tap(packages);
       await tester.pumpAndSettle();
-      expect(fixture.operations, contains('system_updates'));
+      expect(fixture.operations, contains('packages'));
       expect(find.text('kernel'), findsOneWidget);
     },
   );
@@ -965,7 +970,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Update All'));
     await tester.pumpAndSettle();
-    expect(find.text('2 app updates'), findsOneWidget);
+    expect(find.text('2 software updates'), findsOneWidget);
     expect(find.text('Update Editor'), findsOneWidget);
     expect(find.text('Update Viewer'), findsOneWidget);
     expect(fixture.operations, contains('plan_updates'));

@@ -334,8 +334,7 @@ class CatalogPageState extends State<CatalogPage> {
                               if (catalog.error case final String error)
                                 SliverToBoxAdapter(
                                   child: _CatalogNotice(
-                                    message:
-                                        'The local catalog is unavailable. Reopen Strata Software to reconnect.',
+                                    message: 'The local catalog is unavailable. Reopen Strata Software to reconnect.',
                                     detail: error,
                                   ),
                                 )
@@ -499,10 +498,9 @@ class CatalogPageState extends State<CatalogPage> {
       catalog.sources.any(
         (status) =>
             catalog.supportsTransactionPlan(status['provider'] as String) &&
-            status['update_state'] == 'complete' &&
-            ((status['app_updates'] as int? ?? 0) +
-                    (status['other_updates'] as int? ?? 0)) >
-                0,
+            ((status['package_actions'] as int? ?? 0) > 0 ||
+                status['update_state'] == 'complete' &&
+                    (status['app_updates'] as int? ?? 0) > 0),
       );
 
   Future<void> _reviewUpdates() async {
@@ -826,9 +824,8 @@ class AppIcon extends StatelessWidget {
       ),
       child: Text(
         name.isNotEmpty ? name.characters.first.toUpperCase() : '?',
-        style: Theme.of(
-          context,
-        ).textTheme.headlineSmall?.copyWith(color: c.onPrimaryContainer),
+        style: Theme.of(context).textTheme.headlineSmall
+            ?.copyWith(color: c.onPrimaryContainer),
       ),
     );
     return path.isEmpty

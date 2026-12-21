@@ -1,6 +1,6 @@
 # Strata Software · Fedora 45 x86-64 preview
 
-Use the Linux bundle artifact from the successful [App Store CI run](https://github.com/GlitchSlayed/Strata-Appstore/actions/workflows/app-store-ci.yml) for your source commit. Extract the artifact ZIP, verify the tarball with `sha256sum -c SHA256SUMS`, and extract the tarball. Run this as a normal user:
+Use the Linux bundle artifact from the successful [Strata Software CI run](https://github.com/GlitchSlayed/Strata-Appstore/actions/workflows/app-store-ci.yml) for your source commit. Extract the artifact ZIP, verify the tarball with `sha256sum -c SHA256SUMS`, and extract the tarball. Run this as a normal user:
 
 ```sh
 ./bundle/gofr-app-center
@@ -8,21 +8,23 @@ Use the Linux bundle artifact from the successful [App Store CI run](https://git
 ./bundle/gofr-app-center --read-only
 ```
 
-No Appstore installation or repository change is required to use the portable build. Fedora RPM discovery still needs the official DNF5 daemon and its matching Fedora authorization policy. Normal launches offer reviewed changes for supported sources, not automatic package changes. The Fedora RPM is an unsigned development package, not an official Fedora build. Use the portable bundle if your existing verification policy does not trust it. Keep that policy unchanged.
+No installed copy of Strata Software or repository change is required to use the portable build. Fedora RPM discovery still needs the official DNF5 daemon and its matching Fedora authorization policy. Normal launches offer reviewed changes for supported sources, not automatic package changes. The Fedora RPM is an unsigned development package, not an official Fedora build. Use the portable bundle if your existing verification policy does not trust it. Keep that policy unchanged.
 
 ## Build or publish the Fedora RPM
 
-The App Store CI workflow builds the Fedora 45 x86-64 RPM from the Linux
+The Strata Software CI workflow builds the Fedora 45 x86-64 RPM from the Linux
 bundle verified earlier in the same run. The Fedora job checks the RPM
 metadata and payload, installs it in a disposable Fedora container, and
 runs the command-line help and native dependency probe. Download the
 `strata-software-fedora-45-x86_64` artifact and run
 `sha256sum -c SHA256SUMS` after extracting it.
 
-Run App Store CI manually with **Run workflow** to build an artifact.
+Run Strata Software CI manually with **Run workflow** to build an artifact.
+Pass a prior run ID as `legacy_rpm_run` to test replacing its retained
+`strata-appstore-fedora-45-x86_64` artifact and reopening its catalog.
 For publication, push a tag matching the version and release from the
-RPM spec. For the current `0.1.0~dev5-1` spec, the tag is
-`rpm-v0.1.0-dev5-1`. After checks pass, the tag run publishes a GitHub
+RPM spec. For the current `0.1.0~dev6-1` spec, the tag is
+`rpm-v0.1.0-dev6-1`. After checks pass, the tag run publishes a GitHub
 prerelease with the RPM and its checksum. Bump the spec's Release for a
 new build of the same version.
 
@@ -35,8 +37,11 @@ rpmbuild --define "_topdir $top" -bb packaging/fedora/strata-software.spec
 ```
 
 The staging script uses the build's Flutter notices and the pinned SDK's
-engine license. The package installs the `strata-software` launcher
-and includes its runtime libraries and license notices. For a browse-only
+engine license. The package installs the `strata-software` launcher and
+keeps `strata-appstore-preview` as an alias. DNF replaces the earlier RPM
+and preserves the desktop application ID and catalog under
+`$XDG_CACHE_HOME/gofr-app-center`. The RPM also installs the Polkit policy
+and system D-Bus service used to manage custom DNF repositories. For a browse-only
 session, run `strata-software --read-only`. See [GOFR.md](GOFR.md)
 for runtime requirements and [transaction limits](GOFR-transactions.md)
 before applying package changes.

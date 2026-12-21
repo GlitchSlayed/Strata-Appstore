@@ -174,6 +174,7 @@ class ProviderRead:
     updates: UpdateCheck | None = None
     inventory_available: bool | None = None
     packages: list[dict] | None = None
+    package_failures: frozenset[tuple] = frozenset()
 
     def __iter__(self):
         return iter((self.rows, self.warning, self.backend))
@@ -187,6 +188,8 @@ CREATE TABLE IF NOT EXISTS sources(
 CREATE INDEX IF NOT EXISTS by_app ON sources(app, installed DESC, variant);
 CREATE INDEX IF NOT EXISTS by_name ON sources(name COLLATE NOCASE, app);
 CREATE INDEX IF NOT EXISTS by_provider ON sources(provider, app);
+CREATE INDEX IF NOT EXISTS app_update_package ON sources(json_extract(details, '$.package_id'))
+    WHERE provider='system' AND installed=1 AND upgradable=1;
 CREATE TABLE IF NOT EXISTS cards(
     app TEXT UNIQUE, name TEXT, summary TEXT, icon TEXT, formats INTEGER,
     installations INTEGER, updates INTEGER
@@ -455,7 +458,7 @@ class Catalog:
                                     len(details), updates["warning"])
             warning = " · ".join(filter(None, (
                 self.system_snapshot(domain)["warning"] for domain in
-                ("metadata", "inventory", "updates", "repositories")
+                ("metadata", "inventory", "updates", "repositories", "available")
             )))
             changed = self.replace("system", rows, warning[:600], new_backend,
                                    updates=check, projected=True, update_checked=updates.get("checked"))
@@ -465,8 +468,11 @@ class Catalog:
             else:
                 packages_changed = False
             return (changed or list_changed or packages_changed
-                    or self.system_snapshot("repo_list") != previous_repos
-                    or self.system_snapshot("repositories") != previous_repo_refresh)
+                    or any((self.system_snapshot(domain)["state"], self.system_snapshot(domain)["data"],
+                            self.system_snapshot(domain)["warning"]) !=
+                           (previous["state"], previous["data"], previous["warning"])
+                           for domain, previous in (("repo_list", previous_repos),
+                                                    ("repositories", previous_repo_refresh))))
 
     def _native_packages(self, inventory, updates, candidates, backend, adapter):
         available = self.system_snapshot("available")
@@ -540,6 +546,24 @@ class Catalog:
         self.db.executemany("INSERT OR REPLACE INTO package_entries VALUES (?,?,?,?,?,?,?)", records)
         self.db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?)", (key, fingerprint))
         return True
+
+    def merge_flatpak_packages(self, rows, check, failures):
+        keys = {(row["scope"], row["package"], row["origin"], row["installed"]): row for row in rows}
+        for raw, in self.db.execute("SELECT details FROM package_entries WHERE provider='flatpak'"):
+            prior = json.loads(raw)
+            scope, origin, installed = prior["scope"], prior["origin"], prior["installed"]
+            identity = scope, prior["package"], origin, installed
+            current = keys.get(identity)
+            if current is None:
+                if ((scope.split(":")[0],) in failures or (scope, installed) in failures
+                        or (scope, installed, origin) in failures):
+                    keys[identity] = dict(prior, stale=True)
+            elif (installed and prior.get("update") and not current.get("update")
+                  and prior.get("commit") == current.get("commit")
+                  and (check is None or not check.verified(scope))):
+                current.update(update=prior["update"], update_package_id="",
+                               update_issue="Check for updates again to verify this cached candidate.")
+        return self.replace_packages("flatpak", keys.values())
 
     def package_page(self, message):
         offset, limit = message.get("offset", 0), message.get("limit", 48)
@@ -682,6 +706,10 @@ class Catalog:
         # An absent daemon/failed refresh must not destroy a usable snapshot.
         with self.db:
             self._record_updates(provider, updates)
+            cached = [dict(json.loads(row[0]), stale=True) for row in self.db.execute(
+                "SELECT details FROM package_entries WHERE provider=?", (provider,))]
+            if cached:
+                self.replace_packages(provider, cached)
             self.db.execute(
                 "INSERT INTO status VALUES (?,NULL,?,'') ON CONFLICT(provider) "
                 "DO UPDATE SET warning=excluded.warning", (provider, reason))
@@ -691,6 +719,13 @@ class Catalog:
             SELECT s.*, u.checked AS update_checked, u.state AS update_state,
                    u.app_count AS app_updates, u.other_count AS other_updates,
                    u.warning AS update_warning,
+                   (SELECT count(*) FROM package_entries p WHERE p.provider=s.provider
+                     AND upgradable=1 AND installed=1
+                     AND json_extract(p.details,'$.writable')=1
+                     AND json_extract(p.details,'$.stale')=0
+                     AND coalesce(json_extract(p.details,'$.update_issue'),'')=''
+                     AND coalesce(json_extract(p.details,'$.update_package_id'),'')<>''
+                   ) AS package_actions,
                    CASE WHEN s.provider='system' THEN (
                        SELECT json_group_object(d.domain, json_object(
                            'state', d.state, 'checked', d.checked, 'synced', d.synced,
@@ -903,6 +938,9 @@ def collect_system(backend, *, updates=False, repositories=False):
     except Exception as exc:
         warning = str(exc)
         domains["inventory"] = ("unavailable", None, warning)
+        domains["available"] = ("unavailable", None, warning)
+        if adapter == "dnf5daemon":
+            domains["repo_list"] = ("unavailable", None, warning)
         if updates:
             domains["updates"] = ("unavailable", None, warning)
         if repositories:
@@ -1040,7 +1078,7 @@ def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False)
     domains["repository_capability"] = (
         "complete" if refresh_capable else "unsupported", refresh_capable, "")
     if props.locked:
-        for domain in ("inventory", *(("updates",) if updates else ()),
+        for domain in ("inventory", *(("available",) if browse else ()), *(("updates",) if updates else ()),
                        *(("repositories",) if repositories else ())):
             domains[domain] = ("busy", None, "PackageKit is busy with another operation.")
         return {"backend": backend, "domains": domains}
@@ -1229,22 +1267,24 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                     find_updates=scan_flatpak_updates, browse=False, repositories=False):
     fp = fp or load_gi("Flatpak")
     problems, result = [], {}
-    installations, package_rows = [], {}
+    installations, package_rows, package_failures = [], {}, set()
     app_updates, runtimes, checked_scopes, update_failures = {}, set(), set(), []
     user, system = locations()
-    for active, acquire in ((user, lambda: [fp.Installation.new_user(None)]),
-                            (system, lambda: fp.get_system_installations(None))):
+    for kind, active, acquire in (("user", user, lambda: [fp.Installation.new_user(None)]),
+                                  ("system", system, lambda: fp.get_system_installations(None))):
         if not active:
             continue
         try:
             installations.extend(acquire())
         except Exception as exc:
             problems.append(str(exc))
+            package_failures.add((kind,))
     if not installations:
         if problems:
             raise RuntimeError("; ".join(problems))
         return ProviderRead([], "No existing Flatpak installation found.", "libflatpak",
-                            UpdateCheck("complete", 0, 0) if updates else None)
+                            UpdateCheck("complete", 0, 0) if updates else None,
+                            packages=[] if browse else None)
     if updates and problems:
         update_failures.append("Some Flatpak installations could not be opened.")
     for inst in installations:
@@ -1255,7 +1295,7 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
         except Exception as exc:
             problems.append(f"{scope}: {exc}")
             installed = None
-        if updates and (not browse or repositories):
+        if updates and not browse:
             if installed is None:
                 update_failures.append(f"{scope}: Flatpak installation state is unavailable.")
             else:
@@ -1285,10 +1325,15 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                     package_rows[scope, row["package"], row["origin"]] = row
             except Exception as exc:
                 problems.append(f"{scope} · installed runtimes: {exc}")
+                package_failures.add((scope, True))
+        installed_by_ref = {ref.format_ref(): ref for ref in (*(installed or ()), *(runtime_inventory or ()))}
         try:
             remotes = inst.list_remotes(None)
         except Exception as exc:
             problems.append(f"{scope}: {exc}")
+            package_failures.add((scope, False))
+            if updates and browse:
+                update_failures.append(f"{scope} · configured remotes could not be read.")
             remotes = []
         for remote in remotes:
             if remote.get_disabled() or remote.get_noenumerate():
@@ -1297,8 +1342,10 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
             if browse:
                 try:
                     refs = flatpak_remote_refs(fp, inst, origin, refresh=repositories)
-                    installed_by_ref = {ref.format_ref(): ref for ref in (*(installed or ()),
-                                                                   *(runtime_inventory or ()))}
+                    address = urlsplit(remote.get_url() or "")
+                    trusted = (remote.get_gpg_verify() and address.scheme == "https"
+                               and address.hostname and address.username is None
+                               and address.password is None and not address.query and not address.fragment)
                     for ref in refs:
                         if ref.get_arch() != fp.get_default_arch():
                             continue
@@ -1313,15 +1360,19 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                                 runtimes.add(key)
                                 package_rows[key]["update"] = ref.get_commit()[:12]
                                 package_rows[key]["update_package_id"] = ref.get_commit()
+                                if not trusted:
+                                    package_rows[key]["update_issue"] = "This runtime remote does not meet the signed HTTPS apply policy."
                             elif not current:
                                 package_rows[key] = dict(runtime_package(ref, scope, origin, installed=False),
-                                                         stale=runtime_inventory is None)
+                                                         stale=runtime_inventory is None,
+                                                         writable=bool(trusted and ref.get_commit()))
                         elif newer:
                             app_updates[key] = ref.get_commit()[:12]
                 except Exception as exc:
                     problems.append(f"{scope} · {origin} runtime cache: {exc}")
-                    if updates and not repositories:
-                        update_failures.append(f"{scope} · {origin}: cached remote refs are unavailable.")
+                    package_failures.add((scope, False, origin))
+                    if updates:
+                        update_failures.append(f"{scope} · {origin}: remote refs are unavailable.")
             try:
                 arch = fp.get_default_arch()
                 folder = remote.get_appstream_dir(arch)
@@ -1336,7 +1387,9 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                                                           else dataclasses.replace(item, installed=None))
             except Exception as exc:
                 problems.append(f"{scope} · {origin}: {exc}")
-        if browse and updates and not repositories and installed is not None and runtime_inventory is not None:
+        if browse and updates:
+            if installed is None or runtime_inventory is None:
+                update_failures.append(f"{scope} · installed Flatpak state is unavailable.")
             if not any(warning.startswith(scope + " · ") for warning in update_failures):
                 checked_scopes.add(scope)
         for ref in installed or ():
@@ -1362,7 +1415,8 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
         else:
             check = UpdateCheck("complete", matched, len(runtimes))
     return ProviderRead(list(result.values()), "; ".join(problems), "libflatpak", check,
-                        packages=list(package_rows.values()) if browse else None)
+                        packages=list(package_rows.values()) if browse else None,
+                        package_failures=frozenset(package_failures))
 
 
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "plan_updates", "confirm_transaction", "dismiss_transaction"})
@@ -1509,6 +1563,7 @@ class Bridge:
             if (getattr(adapter, "plan_updates", None) is None
                     or item.get("writable") is False
                     or item.get("kind", "app") == "app" and states.get(provider) != "complete"
+                    or item.get("kind", "app") != "app" and not item.get("update_package_id")
                     or provider == "system" and not item.get("update_package_id")):
                 skipped += 1
                 continue
@@ -1786,14 +1841,14 @@ class Bridge:
                             "SELECT count(*) FROM sources WHERE provider='system'").fetchone()[0]
                     else:
                         rows, warning, backend = read
-                        changed = db.replace(provider, rows, warning[:600], backend,
-                                             updates=getattr(read, "updates", None),
-                                             inventory_available=getattr(read, "inventory_available", None))
-                        package_rows = getattr(read, "packages", None)
-                        if package_rows is not None:
-                            with db.db:
-                                package_changed = db.replace_packages(provider, package_rows)
-                            changed = changed or package_changed
+                        with db.db:
+                            package_rows = getattr(read, "packages", None)
+                            package_changed = (package_rows is not None and db.merge_flatpak_packages(
+                                package_rows, read.updates, read.package_failures))
+                            changed = db.replace(provider, rows, warning[:600], backend,
+                                                 updates=getattr(read, "updates", None),
+                                                 inventory_available=getattr(read, "inventory_available", None))
+                        changed = changed or package_changed
                         count = len(rows)
                     if recheck:
                         self._recheck(db, provider)

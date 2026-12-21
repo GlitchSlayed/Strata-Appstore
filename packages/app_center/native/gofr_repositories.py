@@ -40,11 +40,11 @@ def validate(record):
     if (not isinstance(address, str) or len(address) > 2048
             or any(not ch.isascii() or ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in address)
             or any(ch in address for ch in '\\#;"\'')):
-        raise ValueError("Enter a single HTTPS URL without credentials or a fragment.")
+        raise ValueError("Enter a single HTTPS URL without credentials, a query, or a fragment.")
     url = urlsplit(address)
     if (url.scheme != "https" or not url.hostname or url.username is not None
-            or url.password is not None or url.fragment or "$" in url.netloc):
-        raise ValueError("Enter a single HTTPS URL without credentials or a fragment.")
+            or url.password is not None or url.fragment or url.query or "$" in url.netloc):
+        raise ValueError("Enter a single HTTPS URL without credentials, a query, or a fragment.")
     _ = url.port
     return dict(id=repo_id, name=name, kind=kind, url=address)
 
@@ -66,11 +66,13 @@ def parse_config(text, *, imported=False):
             continue
         values = parser[section]
         source_keys = set(values) & {"baseurl", "mirrorlist", "metalink"}
-        allowed = {"name", "enabled", "gpgcheck", "pkg_gpgcheck", "repo_gpgcheck", "gpgkey", "sslverify"}
+        allowed = {"name", "enabled", "gpgcheck", "pkg_gpgcheck", "repo_gpgcheck", "gpgkey", "sslverify", "skip_if_unavailable"}
         if len(source_keys) != 1 or set(values) - allowed - source_keys:
             raise ValueError(f"{section}: use one HTTPS source and supported signature settings.")
         if any(values.get(key, "1") != "1" for key in ("gpgcheck", "pkg_gpgcheck", "repo_gpgcheck", "sslverify")):
             raise ValueError(f"{section}: package, metadata, and TLS verification must be enabled.")
+        if values.get("skip_if_unavailable", "0") != "0":
+            raise ValueError(f"{section}: custom repository failures must be reported.")
         if values.get("gpgkey", ""):
             raise ValueError(f"{section}: remove the gpgkey directive to use existing system trust.")
         if values.get("enabled", "0") not in ("0", "1"):
@@ -87,7 +89,7 @@ def parse_config(text, *, imported=False):
 def render(entry, enabled):
     row = validate(entry)
     return (f"[{row['id']}]\nname={row['name']}\n{row['kind']}={row['url']}\n"
-            f"enabled={int(enabled)}\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=\nsslverify=1\n").encode()
+            f"enabled={int(enabled)}\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=\nsslverify=1\nskip_if_unavailable=0\n").encode()
 
 
 def read_managed(directory, repo_id, *, owner=0):

@@ -106,6 +106,8 @@ jobs:
             local name="$1" width="$2" height="$3"
             shift 3
             local log="$RUNNER_TEMP/strata-$name.log"
+            local expected=results-built
+            if [[ "$name" == packages ]]; then expected=catalog-ready; fi
             "$bundle/gofr-app-center" --read-only "$@" > "$log" 2>&1 &
             local pid=$!
             trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$log"' EXIT
@@ -113,7 +115,7 @@ jobs:
             window=$(timeout 20s xdotool search --sync --onlyvisible --limit 1 --pid "$pid" --name 'Strata Software')
             timeout 10s xdotool windowsize --sync "$window" "$width" "$height"
             for attempt in {1..80}; do
-              if grep -q '"event":"results-built"' "$log"; then
+              if grep -q "\"event\":\"$expected\"" "$log"; then
                 kill -0 "$pid"
                 return 0
               fi
@@ -125,6 +127,7 @@ jobs:
           smoke_launch search 852 652 --search inkscape
           smoke_launch installed 852 652 --installed
           smoke_launch updates 1332 852 --updates
+          smoke_launch packages 852 652 --packages --search kernel
           SMOKE
 
       - name: Archive the CI preview bundle
@@ -250,7 +253,7 @@ jobs:
             dnf -y install "${previous[0]}"
             strata-appstore-preview --help
             /usr/bin/python3 -I /usr/libexec/strata-appstore-preview/data/gofr_catalog.py --serve --read-only </dev/null
-            cache="$XDG_CACHE_HOME/gofr-app-center/catalog.sqlite3"
+            cache="$XDG_CACHE_HOME/gofr-app-center/catalog-v2.sqlite"
             test -s "$cache"
             mkdir -p "$RUNNER_TEMP/strata-before"
             ln "$cache" "$RUNNER_TEMP/strata-before/catalog"

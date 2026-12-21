@@ -932,7 +932,7 @@ class Flatpak:
         tx = api.Transaction.new_for_installation(inst, cancel)
         tx.set_no_interaction(True)
         tx.set_disable_prune(True)
-        tx.set_disable_auto_pin(True)
+        tx.set_disable_auto_pin(selection.kind != "runtime" or selection.action != "install")
         tx.set_reinstall(False)
         tx.set_force_uninstall(False)
         if selection.action != "remove" and self.locations()[1]:
