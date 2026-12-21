@@ -110,9 +110,9 @@ class Daemon:
         owner = self.owner()
         options = {"load_system_repo": ("b", True), "load_available_repos": ("b", available)}
         config = {}
-        if metadata_only:
+        if available and metadata_only:
             config["cacheonly"] = "metadata"
-        elif cache_only:
+        elif available and cache_only:
             config["cacheonly"] = "all"
         if keep_dependencies:
             config["clean_requirements_on_remove"] = "false"
@@ -336,7 +336,7 @@ def inventory(daemon, *, updates=False):
     return BACKEND, installed, available, warning
 
 
-def read_system(daemon, *, updates=False, repositories=False, browse=False):
+def read_system(daemon, *, updates=False, repositories=False, browse=False, read_available=True):
     domains = {"repository_capability": ("complete", True, "")}
     try:
         with daemon.session() as session:
@@ -364,6 +364,7 @@ def read_system(daemon, *, updates=False, repositories=False, browse=False):
                 domains["repo_list"] = ("complete", session.repositories(), "")
         except Exception as exc:
             domains["repo_list"] = ("unavailable", None, "DNF5 repository list: " + str(exc))
+    if browse and read_available:
         try:
             with daemon.session(available=True) as session:
                 records = session.packages("available", limit_latest=True, bulk=True)
@@ -374,7 +375,7 @@ def read_system(daemon, *, updates=False, repositories=False, browse=False):
             domains["available"] = ("complete", {"records": records, "trusted": sorted(trusted)}, "")
         except Exception as exc:
             domains["available"] = ("unavailable", None, "Cached DNF5 packages: " + str(exc))
-    if updates:
+    if updates and read_available:
         try:
             with daemon.session(available=True) as session:
                 loaded, = session.call("Base", "read_all_repos", "()", (), "(b)", timeout=35000)

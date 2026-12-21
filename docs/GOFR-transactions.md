@@ -5,7 +5,7 @@ Strata Software offers supported package actions on a normal launch. It never in
 ## Exact review and confirmation
 
 1. A normal launch enables the private catalog helper to ask the selected native provider for a plan when you click a review action. Startup does not invoke an installer or request authorization. A root launch, an explicit `--read-only`, or a missing native provider disables the relevant operations.
-2. Open an app, package, or Flatpak runtime and choose **Review install**, **Review update**, or **Review removal**. Preparation uses cached RPM repository metadata and may run a native dry run; it does not apply package changes. The displayed plan names the destination and backend, the selected package or Flatpak ref, source, architecture and available version or commit. Dependencies and removals appear individually. Flatpak download counts are provider-reported upper bounds when available; absent sizes remain unknown.
+2. Open an app, package, or Flatpak runtime and choose **Review install**, **Review update**, or **Review removal**. Preparation verifies the selected candidate and asks the native solver for a plan. The native provider can validate source metadata while preparing an explicitly requested review. The displayed plan names the destination and backend, the selected package or Flatpak ref, source, architecture and available version or commit. Dependencies and removals appear individually. Flatpak download counts are provider-reported upper bounds when available; absent sizes remain unknown.
 3. Only an executable plan has an **Apply reviewed changes** button. Cancel, a source choice change, an index refresh, expired approval or restarting the app requires a fresh review. The UI hands the helper a random, one-use token for one plan, expiring after 90 seconds. It never supplies package arguments for execution. No background apply, upgrade-all, native-manager retry, forced removal or package-management subprocess exists.
 4. The helper serializes native package work and provider refresh among Strata Software instances sharing that cache. Cached search remains available. At apply, it retrieves the selected item from the current catalog, resolves the exact plan again and checks freshness. A plan that differs does not automatically proceed. Only the native backend can apply, and it verifies the reviewed items against installed inventory afterward. A disconnect or a failure after dispatch can leave partial changes. The UI never retries automatically or calls an uncertain result a success; check Installed or the native manager before retrying.
 
@@ -31,8 +31,10 @@ appears once in the plan. DNF5 groups RPMs into one goal; Flatpak groups refs
 by installation. Each group applies and verifies separately. A failure stops
 the remaining groups and leaves previously verified groups applied.
 
-**Check for updates** uses local caches. **Refresh repositories** explicitly
-requests fresh metadata and then rechecks candidates. The Updates page shows
+**Check for updates** uses local caches. DNF5 limits the daemon’s cache-only
+override to administrators, so routine Fedora checks compare the last indexed
+candidates with the current installed packages and repository configuration.
+Use **Refresh repositories** to populate that index and fetch fresh metadata. The Updates page shows
 package and runtime candidates in an expandable list. PackageKit supplies
 browsing and discovery on non-Fedora distributions.
 

@@ -369,6 +369,29 @@ class Catalog:
             metadata = self.system_snapshot("metadata")
             inventory = self.system_snapshot("inventory")
             installed_ids = (inventory["data"] or {}).get("ids", [])
+            repo_snapshot = self.system_snapshot("repo_list")
+            # DNF5 can ignore a non-admin client's cacheonly override. Routine
+            # reads use installed state and verify previously cached candidates
+            # against current repository configuration without opening an
+            # available-repository session that could refresh metadata.
+            repo_rows = {row["id"]: row for row in repo_snapshot["data"] or ()}
+            was_repo_rows = {row["id"]: row for row in previous_repos["data"] or ()}
+            if adapter == "dnf5daemon" and "available" not in collection["domains"]:
+                repo_changed = any(
+                    row.get("enabled") != was_repo_rows.get(repo_id, {}).get("enabled")
+                    or row.get("enabled") and row.get("revision") != was_repo_rows.get(repo_id, {}).get("revision")
+                    for repo_id, row in repo_rows.items()
+                ) or any(row.get("enabled") and repo_id not in repo_rows
+                         for repo_id, row in was_repo_rows.items())
+                if repo_changed or repo_snapshot["state"] != "complete":
+                    warning = "Refresh repositories to verify their current package metadata."
+                    if self.system_snapshot("available")["data"] is not None:
+                        self._save_system_snapshot("available", "partial", None, warning)
+                    saved_updates = self.system_snapshot("updates")["data"]
+                    if saved_updates is not None:
+                        self._save_system_snapshot("updates", "partial",
+                                                   [dict(row, cached=True) for row in saved_updates],
+                                                   warning)
             if update_result := collection["domains"].get("updates"):
                 state, data, warning = update_result
                 if data is not None:
@@ -921,7 +944,8 @@ def collect_system(backend, *, updates=False, repositories=False, browse_package
             from gi.repository import Gio, GLib
             native = native_dnf5()
             result = native.read_system(native.Daemon(Gio, GLib), updates=updates,
-                                        repositories=repositories, browse=True)
+                                        repositories=repositories, browse=True,
+                                        read_available=repositories)
             state, rows, warning = result["domains"]["repo_list"]
             if rows is not None:
                 result["domains"]["repo_list"] = (state, enrich_repositories(rows), warning)

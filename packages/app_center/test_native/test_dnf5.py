@@ -44,6 +44,9 @@ class Session:
     def checked_repositories(self):
         return self.daemon.signed
 
+    def repositories(self):
+        return [{"id": "fedora", "enabled": True, "pkg_gpgcheck": True, "repo_gpgcheck": False}]
+
     def packages(self, scope, *, names=(), limit_latest=False, exact=None):
         self.daemon.events.append(("read", self.path, scope, names))
         values = {"installed": self.rows, "available": self.daemon.candidates,
@@ -113,6 +116,14 @@ class DnfInventoryTests(unittest.TestCase):
         for release in ({"ID":"debian"}, {"ID":"ubuntu","ID_LIKE":"debian"},
                         {"ID":"opensuse-tumbleweed","ID_LIKE":"opensuse suse"}):
             self.assertEqual(cat.rpm_backend(release), "packagekit")
+
+    def test_routine_check_never_opens_an_available_repository_session(self):
+        daemon = Daemon(installed=(OLD,))
+        read = dnf.read_system(daemon, updates=True, browse=True, read_available=False)
+        self.assertEqual(set(read["domains"]), {"inventory", "repo_list", "repository_capability"})
+        openings = [event[1] for event in daemon.events if event[0] == "open"]
+        self.assertTrue(openings)
+        self.assertFalse(any(options.get("available", False) for options in openings))
 
     def test_inventory_preserves_epoch_repo_and_exact_independent_architectures(self):
         x86 = package(arch="i686", installed=True)

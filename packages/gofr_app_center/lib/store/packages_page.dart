@@ -277,6 +277,15 @@ class _PackagesPageState extends State<PackagesPage> {
               padding: const EdgeInsets.all(24),
               child: Text(availabilityWarning!),
             )
+          else if (view == 'available' &&
+              catalog.usesDnf5 &&
+              source != 'flatpak' &&
+              systemHealth?['available'] == null &&
+              !catalog.busy)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('Refresh repositories to index available RPMs.'),
+            )
           else if (rows.isEmpty &&
               !loading &&
               !catalog.busy &&

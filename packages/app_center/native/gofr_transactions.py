@@ -625,9 +625,13 @@ class Dnf5:
                 return previous, previous
             if not selection.update_package_id:
                 raise changed()
-            rows = {r for r in session.packages("upgrades", names=(selection.package,), limit_latest=True)
-                    if r.get_id() == selection.update_package_id and r.name == previous.name
-                    and r.arch == previous.arch and r.repo in trusted and not r.installed and r.version != previous.version}
+            exact = _rpm_id(selection.update_package_id)
+            name, version, arch, repo = exact
+            if (name != previous.name or arch != previous.arch or repo not in trusted
+                    or version == previous.version):
+                raise changed()
+            rows = {r for r in session.packages("upgrades", exact=exact)
+                    if r.get_id() == selection.update_package_id and not r.installed}
         if len(rows) != 1:
             raise unavailable("No unique signed RPM package matched the reviewed application and source.")
         return rows.pop(), None if selection.action == "install" else previous
