@@ -356,7 +356,16 @@ jobs:
               installed=False, version=version, update=None, commit="", backend=gofr_dnf5.BACKEND,
               kind="rpm")
           backend = gofr_transactions.Dnf5(gofr_dnf5, Gio, GLib, transport=lambda: daemon)
-          plan = backend.plan(selection)
+          try:
+              plan = backend.plan(selection)
+          except gofr_transactions.Rejected:
+              with daemon.session(available=True, metadata_only=True) as session:
+                  print("Requested RPM:", selection.package_id)
+                  print("Signed sources:", sorted(session.checked_repositories()))
+                  print("Matching installed RPMs:", [row.get_id() for row in session.packages("installed", names=(name,))])
+                  print("Matching available RPMs:", [row.get_id() for row in session.packages("available", names=(name,))])
+                  print("Exact RPMs:", [row.get_id() for row in session.packages("available", exact=(name, version, arch, repo))])
+              raise
           assert any(change.primary and change.target == identity for change in plan.changes)
           backend.discard(plan)
           with daemon.session() as session:

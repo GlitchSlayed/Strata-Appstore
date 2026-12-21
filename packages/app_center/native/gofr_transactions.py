@@ -589,13 +589,18 @@ class Dnf5:
         if (selection.backend != self.native.BACKEND or not RPM_NAME.fullmatch(selection.package)
                 or selection.package.lower().endswith(".rpm")):
             raise changed()
-        installed = session.packages("installed", names=(selection.package,))
+        installed = [row for row in session.packages("installed", names=(selection.package,))
+                     if row.name == selection.package]
         if selection.action == "install":
             if selection.kind == "rpm":
-                rows = {r for r in session.packages("available", names=(selection.package,), limit_latest=True)
-                        if r.get_id() == selection.package_id and not r.installed and r.repo in trusted
-                        and selection.scope == "system:" + r.arch
-                        and all(item.arch != r.arch for item in installed)}
+                exact = _rpm_id(selection.package_id)
+                name, _, arch, repo = exact
+                if (name != selection.package or selection.scope != "system:" + arch
+                        or repo != selection.origin or repo not in trusted
+                        or any(item.arch == arch for item in installed)):
+                    raise changed()
+                rows = {r for r in session.packages("available", exact=exact)
+                        if r.get_id() == selection.package_id and not r.installed}
                 if len(rows) != 1:
                     raise changed()
                 return rows.pop(), None

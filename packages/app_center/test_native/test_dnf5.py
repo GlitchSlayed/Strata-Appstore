@@ -44,11 +44,12 @@ class Session:
     def checked_repositories(self):
         return self.daemon.signed
 
-    def packages(self, scope, *, names=(), limit_latest=False):
+    def packages(self, scope, *, names=(), limit_latest=False, exact=None):
         self.daemon.events.append(("read", self.path, scope, names))
         values = {"installed": self.rows, "available": self.daemon.candidates,
                   "upgrades": self.daemon.candidates}[scope]
-        return tuple(p for p in values if not names or p.name in names)
+        return tuple(p for p in values if (not names or p.name in names)
+                     and (exact is None or (p.name, p.version, p.arch, p.repo) == exact))
 
     def call(self, iface, method, signature, args, result, **flags):
         assert not self.closed, "closed native session"
@@ -158,6 +159,19 @@ class DnfReviewTests(unittest.TestCase):
         self.assertTrue(state["ticket"])
         self.assertFalse(any(e[1] == "do_transaction" for e in daemon.events))
         return chosen, reviews, state
+
+    def test_package_install_binds_the_exact_available_version_arch_and_repository(self):
+        older = package(version="1:1-1.fc45", repo="updates")
+        other_repo = package(version=NEW.version, repo="fedora")
+        installed_other_arch = package(arch="i686", installed=True)
+        daemon = Daemon(installed=(installed_other_arch,), candidates=(older, other_repo, NEW),
+                        solver=(goal("Install", NEW),))
+        requested = dataclasses.replace(selection(), kind="rpm", origin=NEW.repo,
+                                       package_id=NEW.get_id(), scope="system:" + NEW.arch)
+        adapter = backend(daemon)
+        plan = adapter.plan(requested)
+        self.assertEqual([row.target for row in plan.changes], [NEW.get_id()])
+        adapter.discard(plan)
 
     def test_install_applies_same_session_and_same_goal_only_after_confirmation(self):
         daemon = Daemon(solver=(goal("Install",NEW), goal("Install",DEP)),

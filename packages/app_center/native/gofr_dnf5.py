@@ -151,13 +151,21 @@ class Session:
                 self.daemon._call(self.owner, ROOT, BUS + ".SessionManager", "close_session",
                                   "(o)", (self.path,), "(b)", timeout=2500)
 
-    def packages(self, scope, *, names=(), limit_latest=False, bulk=False):
+    def packages(self, scope, *, names=(), limit_latest=False, bulk=False, exact=None):
         attrs = ["name", "evr", "arch", "repo_id", "from_repo_id", "is_installed", "full_nevra"]
         pairs = {"package_attrs": ("as", attrs), "scope": ("s", scope),
                  "interactive": ("b", False), "with_src": ("b", False),
                  "with_provides": ("b", False), "with_filenames": ("b", False),
-                 "with_binaries": ("b", False), "icase": ("b", False)}
-        if names:
+                 "with_binaries": ("b", False), "with_nevra": ("b", True), "icase": ("b", False)}
+        if exact is not None:
+            name, evr, arch, repo = exact
+            if (names or limit_latest or not NAME.fullmatch(name) or not EVR.fullmatch(evr)
+                    or not ARCH.fullmatch(arch) or not REPO.fullmatch(repo)):
+                raise ValueError("Invalid exact RPM identity")
+            pairs["patterns"] = ("as", [Package.nevra(name, evr, arch)])
+            pairs["repo"] = ("as", [repo])
+            pairs["arch"] = ("as", [arch])
+        elif names:
             if any(not NAME.fullmatch(name) or name.lower().endswith(".rpm") for name in names):
                 raise ValueError("RPM names must be exact package names")
             pairs["patterns"] = ("as", list(names))
