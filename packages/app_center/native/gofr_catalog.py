@@ -898,7 +898,7 @@ def candidate_rows(ids, *, checked_repos=None):
     return [candidate for matches in grouped.values() for candidate in matches], ambiguous
 
 
-def collect_system(backend, *, updates=False, repositories=False, browse_packagekit=False):
+def collect_system(backend, *, updates=False, repositories=False, browse_packagekit=None):
     adapter = backend
     domains = {}
     try:
@@ -936,13 +936,14 @@ def collect_system(backend, *, updates=False, repositories=False, browse_package
                     result["domains"]["updates"] = (state, candidates, warning)
         else:
             result = read_packagekit(updates=updates, repositories=repositories,
-                                     browse=browse_packagekit or repositories)
+                                     browse=browse_packagekit is not None,
+                                     available_query=browse_packagekit)
         backend = result["backend"]
         domains.update(result["domains"])
     except Exception as exc:
         warning = str(exc)
         domains["inventory"] = ("unavailable", None, warning)
-        if adapter == "dnf5daemon" or browse_packagekit or repositories:
+        if adapter == "dnf5daemon" or browse_packagekit is not None or repositories:
             domains["available"] = ("unavailable", None, warning)
         if adapter == "dnf5daemon":
             domains["repo_list"] = ("unavailable", None, warning)
@@ -1072,7 +1073,7 @@ def _packagekit_inventory(pk, updates, cancel):
     return backend, by_name, available, warning
 
 
-def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False):
+def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False, available_query=None):
     native = pk is None
     pk = pk or load_gi("PackageKitGlib")
     deadline = packagekit_read_deadline if native else contextlib.nullcontext
@@ -1114,15 +1115,21 @@ def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False)
         installed_filter = 1 << int(pk.FilterEnum.INSTALLED)
         # PackageKit backends such as apt advertise the positive filter
         # capability and accept its negated variant on a GetPackages request.
-        if (available is None or not packagekit_supports(props, pk, "GET_PACKAGES")
+        role = "SEARCH_NAME" if available_query is not None else "GET_PACKAGES"
+        if (available is None or not packagekit_supports(props, pk, role)
                 or not int(props.filters) & (installed_filter | (1 << int(available)))):
             domains["available"] = ("unsupported", None, "This PackageKit backend does not list available packages.")
         else:
             try:
-                bulk_deadline = packagekit_read_deadline(90) if native else contextlib.nullcontext()
-                with bulk_deadline as cancel:
-                    packages = packagekit_result(pk, client.get_packages, 1 << int(available),
-                                                 cancel).get_package_array()
+                with deadline() as cancel:
+                    if available_query is None:
+                        packages = packagekit_result(pk, client.get_packages, 1 << int(available),
+                                                     cancel).get_package_array()
+                    else:
+                        def search(flags, *arguments):
+                            return client.search_names(flags, [available_query], *arguments)
+                        packages = packagekit_result(pk, search, 1 << int(available),
+                                                     cancel).get_package_array()
                     records = [(packagekit_identity(pkg)[0], plain(pkg.get_summary(), 600))
                                for pkg in packages if pkg.get_info() != pk.InfoEnum.INSTALLED]
                 domains["available"] = ("complete", {"records": records}, "")
@@ -1531,7 +1538,7 @@ class Bridge:
         self.alive = threading.Event()
         self.alive.set()
 
-    def refresh(self, updates=False, only=None, repositories=False, recheck=False, browse_packagekit=False):
+    def refresh(self, updates=False, only=None, repositories=False, recheck=False, browse_packagekit=None):
         with self.lock:
             if self.refreshing or self.operation is not None:
                 return False
@@ -1856,7 +1863,7 @@ class Bridge:
         self.catalog.close()
 
     def _refresh(self, provider, collect, updates, repositories=False, recheck=False,
-                 browse_packagekit=False):
+                 browse_packagekit=None):
         started = time.perf_counter()
         try:
             with contextlib.closing(Catalog(self.path)) as db:
@@ -1981,7 +1988,10 @@ class Bridge:
         if op == "refresh_repositories":
             return {"started": self.refresh(updates=True, repositories=True)}
         if op == "load_package_availability":
-            return {"started": self.refresh(only="system", browse_packagekit=True)}
+            query = message.get("text")
+            if not isinstance(query, str) or not re.fullmatch(r"[A-Za-z0-9.+_-]{3,180}", query):
+                raise ValueError("Enter at least three characters from a package name.")
+            return {"started": self.refresh(only="system", browse_packagekit=query)}
         if op == "recheck_operation":
             provider = message.get("provider")
             if provider not in ("system", "flatpak"):

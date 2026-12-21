@@ -32,7 +32,8 @@ class _PackagesPageState extends State<PackagesPage> {
   var source = 'all';
   int request = 0;
   int revision = -1;
-  bool requestedAvailability = false;
+  String? requestedAvailability;
+  static final packageName = RegExp(r'^[A-Za-z0-9.+_-]{3,180}$');
   Timer? debounce;
   bool more = false, loading = false;
   String? error, generation;
@@ -57,22 +58,31 @@ class _PackagesPageState extends State<PackagesPage> {
       revision = widget.catalog.revision;
       if (debounce?.isActive != true) unawaited(_load());
     }
-    if (view == 'available') _loadAvailability();
+    if (view == 'available' || view == 'all') _loadAvailability();
     setState(() {});
   }
 
-  void _loadAvailability() {
+  void _loadAvailability({bool force = false}) {
     final catalog = widget.catalog;
-    if (catalog.usesDnf5 || catalog.busy || !catalog.ready || source == 'flatpak'
-        || requestedAvailability) return;
-    requestedAvailability = true;
+    final query = search.text.trim();
+    if (catalog.usesDnf5 ||
+        catalog.busy ||
+        catalog.transactionBusy ||
+        !catalog.ready ||
+        source == 'flatpak' ||
+        !packageName.hasMatch(query) ||
+        (!force && requestedAvailability == query)) {
+      return;
+    }
+    requestedAvailability = query;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(catalog.loadPackageAvailability());
+      if (mounted) unawaited(catalog.loadPackageAvailability(query));
     });
   }
 
   Future<void> _load({bool append = false}) async {
     if (!widget.catalog.ready) return;
+    if (view == 'available' || view == 'all') _loadAvailability();
     final serial = ++request;
     setState(() {
       loading = true;
@@ -112,6 +122,16 @@ class _PackagesPageState extends State<PackagesPage> {
     final repo = widget.repository;
     final catalog = widget.catalog;
     final theme = Theme.of(context);
+    final packageKitSearch =
+        view == 'available' && !catalog.usesDnf5 && source != 'flatpak';
+    final validPackageName = packageName.hasMatch(search.text.trim());
+    final systemHealth =
+        catalog.sources
+                .where((row) => row['provider'] == 'system')
+                .firstOrNull?['health']
+            as RecordMap?;
+    final availabilityWarning =
+        (systemHealth?['available'] as RecordMap?)?['warning'] as String?;
     return YaruDetailPage(
       appBar: YaruWindowTitleBar(
         border: BorderSide.none,
@@ -120,10 +140,14 @@ class _PackagesPageState extends State<PackagesPage> {
             : YaruBackButton(onPressed: () => Navigator.pop(context)),
         actions: [
           YaruIconButton(
-            onPressed: catalog.busy || catalog.transactionBusy || !catalog.ready
+            onPressed:
+                catalog.busy ||
+                    catalog.transactionBusy ||
+                    !catalog.ready ||
+                    packageKitSearch && !validPackageName
                 ? null
-                : view == 'available' && !catalog.usesDnf5 && source != 'flatpak'
-                ? catalog.loadPackageAvailability
+                : packageKitSearch
+                ? () => _loadAvailability(force: true)
                 : () => catalog.refresh(updates: view == 'updates'),
             icon: const Icon(YaruIcons.refresh),
             tooltip: 'Refresh local package data',
@@ -239,7 +263,21 @@ class _PackagesPageState extends State<PackagesPage> {
                 child: const Text('Retry'),
               ),
             ),
-          if (rows.isEmpty &&
+          if (packageKitSearch && !validPackageName)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'Enter at least three characters from a package name to search PackageKit.',
+              ),
+            )
+          else if (packageKitSearch &&
+              !catalog.busy &&
+              availabilityWarning?.isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(availabilityWarning!),
+            )
+          else if (rows.isEmpty &&
               !loading &&
               !catalog.busy &&
               error == null &&

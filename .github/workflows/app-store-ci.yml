@@ -78,8 +78,6 @@ jobs:
         run: |
           set -euo pipefail
           flutter --version
-          dart format packages/gofr_app_center/lib packages/gofr_app_center/test
-          git diff -- packages/gofr_app_center/lib packages/gofr_app_center/test
           dart format --output=none --set-exit-if-changed packages/gofr_app_center/lib packages/gofr_app_center/test
           /usr/bin/python3 -m compileall -q packages/app_center/native
           bash tools/build_gofr.sh
@@ -318,6 +316,7 @@ jobs:
           sys.path.insert(0, "/usr/libexec/strata-software/data")
           import gofr_dnf5
           import gofr_repositories
+          import gofr_transactions
 
           daemon = gofr_dnf5.Daemon(Gio, GLib)
           for attempt in range(30):
@@ -342,6 +341,27 @@ jobs:
           assert any(row["enabled"] and row["pkg_gpgcheck"] for row in repos)
           print(f"Read {len(installed)} installed packages, {len(available)} available RPMs and {len(repos)} repositories")
           print("Update discovery:", result["updates"][0])
+
+          trusted = result["available"][1]["trusted"]
+          for identity, _ in available:
+              name, version, arch, repo = identity.split(";")
+              if (name in {"nano", "tree"} and arch == "x86_64" and repo in trusted
+                      and not any(row.startswith(name + ";") for row in installed)):
+                  break
+          else:
+              raise RuntimeError("No signed non-GUI package was available for the review test.")
+          selection = gofr_transactions.Selection(
+              app="package-smoke", variant="package-smoke", action="install", provider="system",
+              label=name, package=name, package_id=identity, origin=repo, scope="system:" + arch,
+              installed=False, version=version, update=None, commit="", backend=gofr_dnf5.BACKEND,
+              kind="rpm")
+          backend = gofr_transactions.Dnf5(gofr_dnf5, Gio, GLib, transport=lambda: daemon)
+          plan = backend.plan(selection)
+          assert any(change.primary and change.target == identity for change in plan.changes)
+          backend.discard(plan)
+          with daemon.session() as session:
+              assert set(installed) == {row.get_id() for row in session.packages("installed")}
+          print(f"Reviewed and discarded an exact DNF5 install for {name}; RPM inventory unchanged")
 
           result = daemon.bus.call_sync(
               gofr_dnf5.DBUS, gofr_dnf5.DBUS_ROOT, gofr_dnf5.DBUS, "StartServiceByName",

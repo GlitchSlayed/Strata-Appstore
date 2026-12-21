@@ -302,8 +302,8 @@ class Catalog extends ChangeNotifier {
   Future<void> refreshRepositories() =>
       _startRefresh('refresh_repositories', const {}, updates: true);
 
-  Future<void> loadPackageAvailability() =>
-      _startRefresh('load_package_availability', const {});
+  Future<void> loadPackageAvailability(String query) =>
+      _startRefresh('load_package_availability', {'text': query});
 
   Future<void> waitForRefresh() async {
     final deadline = DateTime.now().add(const Duration(minutes: 2));
