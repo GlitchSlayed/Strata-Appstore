@@ -299,22 +299,19 @@ jobs:
           fi
           bus_pid=$(dbus-daemon --system --fork --nopidfile --print-pid)
           daemon_pid=
-          trap 'if [[ -n "$daemon_pid" ]]; then kill "$daemon_pid" 2>/dev/null || true; fi; kill "$bus_pid" 2>/dev/null || true' EXIT
+          cleanup() {
+            status=$?
+            if [[ $status != 0 ]]; then cat "$RUNNER_TEMP/strata-dnf5.log"; fi
+            if [[ -n "$daemon_pid" ]]; then kill "$daemon_pid" 2>/dev/null || true; fi
+            kill "$bus_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
           /usr/sbin/dnf5daemon-server >"$RUNNER_TEMP/strata-dnf5.log" 2>&1 &
           daemon_pid=$!
-          for attempt in {1..30}; do
-            if /usr/bin/python3 -c 'from gi.repository import Gio; b=Gio.bus_get_sync(Gio.BusType.SYSTEM); p=Gio.DBusProxy.new_sync(b,Gio.DBusProxyFlags.DO_NOT_AUTO_START,None,"org.rpm.dnf.v0","/org/rpm/dnf/v0","org.rpm.dnf.v0.SessionManager",None); assert p.get_name_owner()' 2>/dev/null; then
-              break
-            fi
-            if ! kill -0 "$daemon_pid" || [[ $attempt == 30 ]]; then
-              cat "$RUNNER_TEMP/strata-dnf5.log"
-              exit 1
-            fi
-            sleep 0.3
-          done
           dnf -y --refresh makecache
           /usr/bin/python3 - <<'PYTHON'
           import sys
+          import time
 
           from gi.repository import Gio, GLib
 
@@ -323,6 +320,15 @@ jobs:
           import gofr_repositories
 
           daemon = gofr_dnf5.Daemon(Gio, GLib)
+          for attempt in range(30):
+              owner, = daemon._call(gofr_dnf5.DBUS, gofr_dnf5.DBUS_ROOT, gofr_dnf5.DBUS,
+                                    "NameHasOwner", "(s)", (gofr_dnf5.BUS,), "(b)")
+              if owner:
+                  break
+              time.sleep(0.3)
+          else:
+              raise RuntimeError("The stock DNF5 daemon did not join the system bus.")
+
           result = gofr_dnf5.read_system(daemon, updates=True, browse=True)["domains"]
           for domain in ("inventory", "available", "repo_list"):
               state, data, warning = result[domain]

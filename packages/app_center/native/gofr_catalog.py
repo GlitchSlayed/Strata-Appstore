@@ -1862,7 +1862,12 @@ class Bridge:
             with contextlib.closing(Catalog(self.path)) as db:
                 try:
                     if provider == "system" and self.managed_system:
-                        read = collect(updates=updates, repositories=repositories, browse_packagekit=browse_packagekit)
+                        options = {"updates": updates}
+                        if repositories:
+                            options["repositories"] = True
+                        if browse_packagekit:
+                            options["browse_packagekit"] = True
+                        read = collect(**options)
                     elif provider == "flatpak" and self.managed_system:
                         read = collect(updates=updates, repositories=repositories)
                     else:
