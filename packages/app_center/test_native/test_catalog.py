@@ -312,7 +312,7 @@ class CatalogTests(unittest.TestCase):
 def fake_pk(*, locked=False, roles=32 | 512, filters=4, backend="dnf5"):
     control = Mock()
     control.props = NS(backend_name=backend, roles=roles, filters=filters, locked=locked)
-    client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates", "refresh_cache"])
+    client = Mock(spec=["set_background", "set_interactive", "set_cache_age", "get_packages", "get_updates", "refresh_cache", "search_names"])
     for method, version in ((client.get_packages, "46"), (client.get_updates, "47")):
         package = Mock()
         package.get_name.return_value = RPM.package
@@ -413,6 +413,36 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(result["domains"]["updates"][0], "complete")
         pk.Client.new().get_packages.assert_not_called()
         pk.Client.new().refresh_cache.assert_not_called()
+
+    def test_packagekit_positive_installed_capability_allows_available_filter(self):
+        pk = fake_pk(backend="aptcc")
+        pk.FilterEnum.NOT_INSTALLED = 3
+        client = pk.Client.new()
+        installed = client.get_packages.return_value
+        available = client.get_updates.return_value
+        available.get_package_array.return_value[0].get_summary.return_value = "Packaged calculator"
+        client.get_packages.side_effect = (installed, available)
+        state, data, warning = gc.read_packagekit(pk, browse=True)["domains"]["available"]
+        self.assertEqual((state, warning), ("complete", ""))
+        self.assertEqual(data["records"], [("gnome-calculator;47;x86_64;updates", "Packaged calculator")])
+        self.assertEqual([call.args[0] for call in client.get_packages.call_args_list], [4, 8])
+        client.refresh_cache.assert_not_called()
+
+    def test_packagekit_available_name_lookup_does_not_enumerate_all_packages(self):
+        pk = fake_pk(backend="aptcc")
+        pk.FilterEnum.NOT_INSTALLED = 3
+        pk.RoleEnum.SEARCH_NAME = 12
+        pk.Control.new().props.roles |= 1 << 12
+        client = pk.Client.new()
+        client.search_names.return_value = client.get_updates.return_value
+        client.search_names.return_value.get_package_array.return_value[0].get_summary.return_value = "Calculator"
+        state, data, _ = gc.read_packagekit(pk, browse=True, available_query="calc")["domains"]["available"]
+        self.assertEqual(state, "complete")
+        self.assertEqual(data["records"], [("gnome-calculator;47;x86_64;updates", "Calculator")])
+        self.assertEqual(client.search_names.call_args.args[:2], (8, ["calc"]))
+        self.assertEqual(client.get_packages.call_args_list[0].args[0], 4)
+        client.get_packages.assert_called_once()
+        client.refresh_cache.assert_not_called()
 
     def test_packagekit_explicit_refresh_obeys_advertised_role(self):
         pk = fake_pk(backend="aptcc")

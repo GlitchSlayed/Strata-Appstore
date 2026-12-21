@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Strata Appstore's native catalog and reviewed transaction bridge. No package manager command lines.
+"""Strata Software's native catalog and reviewed transaction bridge. No package manager command lines.
 
 One isolated helper per window. GTK/Flutter owns the interface; native work is
 off the UI thread. A cached query never opens a bus or talks to a remote.
@@ -21,6 +21,7 @@ import os
 import platform
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import stat
 import sys
@@ -172,6 +173,8 @@ class ProviderRead:
     backend: str
     updates: UpdateCheck | None = None
     inventory_available: bool | None = None
+    packages: list[dict] | None = None
+    package_failures: frozenset[tuple] = frozenset()
 
     def __iter__(self):
         return iter((self.rows, self.warning, self.backend))
@@ -185,6 +188,8 @@ CREATE TABLE IF NOT EXISTS sources(
 CREATE INDEX IF NOT EXISTS by_app ON sources(app, installed DESC, variant);
 CREATE INDEX IF NOT EXISTS by_name ON sources(name COLLATE NOCASE, app);
 CREATE INDEX IF NOT EXISTS by_provider ON sources(provider, app);
+CREATE INDEX IF NOT EXISTS app_update_package ON sources(json_extract(details, '$.package_id'))
+    WHERE provider='system' AND installed=1 AND upgradable=1;
 CREATE TABLE IF NOT EXISTS cards(
     app TEXT UNIQUE, name TEXT, summary TEXT, icon TEXT, formats INTEGER,
     installations INTEGER, updates INTEGER
@@ -201,6 +206,13 @@ CREATE TABLE IF NOT EXISTS system_snapshots(
     domain TEXT PRIMARY KEY, state TEXT NOT NULL, checked INTEGER NOT NULL,
     synced INTEGER, warning TEXT NOT NULL, data TEXT
 );
+CREATE TABLE IF NOT EXISTS package_entries(
+    variant TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL,
+    origin TEXT NOT NULL, installed INTEGER, upgradable INTEGER NOT NULL, details TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS package_browse ON package_entries(name COLLATE NOCASE, variant);
+CREATE INDEX IF NOT EXISTS package_provider ON package_entries(provider);
+CREATE INDEX IF NOT EXISTS package_updates ON package_entries(upgradable);
 CREATE TABLE IF NOT EXISTS operation_receipts(
     provider TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL
 );
@@ -339,8 +351,10 @@ class Catalog:
             adapter = collection.get("adapter")
             if (previous_backend and new_backend != previous_backend or
                     previous_adapter and adapter and previous_adapter != adapter):
-                self.db.execute("DELETE FROM system_snapshots WHERE domain IN ('inventory','updates','repositories')")
+                self.db.execute("DELETE FROM system_snapshots WHERE domain IN ('inventory','updates','repositories','repo_list','repo_cache','available')")
                 self.db.execute("DELETE FROM update_state WHERE provider='system'")
+            previous_repos = self.system_snapshot("repo_list")
+            previous_repo_refresh = self.system_snapshot("repositories")
             for domain, result in collection["domains"].items():
                 if domain != "updates":
                     state, data, warning = result
@@ -355,6 +369,29 @@ class Catalog:
             metadata = self.system_snapshot("metadata")
             inventory = self.system_snapshot("inventory")
             installed_ids = (inventory["data"] or {}).get("ids", [])
+            repo_snapshot = self.system_snapshot("repo_list")
+            # DNF5 can ignore a non-admin client's cacheonly override. Routine
+            # reads use installed state and verify previously cached candidates
+            # against current repository configuration without opening an
+            # available-repository session that could refresh metadata.
+            repo_rows = {row["id"]: row for row in repo_snapshot["data"] or ()}
+            was_repo_rows = {row["id"]: row for row in previous_repos["data"] or ()}
+            if adapter == "dnf5daemon" and "available" not in collection["domains"]:
+                repo_changed = any(
+                    row.get("enabled") != was_repo_rows.get(repo_id, {}).get("enabled")
+                    or row.get("enabled") and row.get("revision") != was_repo_rows.get(repo_id, {}).get("revision")
+                    for repo_id, row in repo_rows.items()
+                ) or any(row.get("enabled") and repo_id not in repo_rows
+                         for repo_id, row in was_repo_rows.items())
+                if repo_changed or repo_snapshot["state"] != "complete":
+                    warning = "Refresh repositories to verify their current package metadata."
+                    if self.system_snapshot("available")["data"] is not None:
+                        self._save_system_snapshot("available", "partial", None, warning)
+                    saved_updates = self.system_snapshot("updates")["data"]
+                    if saved_updates is not None:
+                        self._save_system_snapshot("updates", "partial",
+                                                   [dict(row, cached=True) for row in saved_updates],
+                                                   warning)
             if update_result := collection["domains"].get("updates"):
                 state, data, warning = update_result
                 if data is not None:
@@ -444,11 +481,174 @@ class Catalog:
                                     len(details), updates["warning"])
             warning = " · ".join(filter(None, (
                 self.system_snapshot(domain)["warning"] for domain in
-                ("metadata", "inventory", "updates", "repositories")
+                ("metadata", "inventory", "updates", "repositories", "available")
             )))
             changed = self.replace("system", rows, warning[:600], new_backend,
                                    updates=check, projected=True, update_checked=updates.get("checked"))
-            return changed or list_changed
+            if adapter:
+                packages_changed = self.replace_packages("system", self._native_packages(
+                    inventory, updates, by_package, new_backend, adapter))
+            else:
+                packages_changed = False
+            return (changed or list_changed or packages_changed
+                    or any((self.system_snapshot(domain)["state"], self.system_snapshot(domain)["data"],
+                            self.system_snapshot(domain)["warning"]) !=
+                           (previous["state"], previous["data"], previous["warning"])
+                           for domain, previous in (("repo_list", previous_repos),
+                                                    ("repositories", previous_repo_refresh))))
+
+    def _native_packages(self, inventory, updates, candidates, backend, adapter):
+        available = self.system_snapshot("available")
+        available_data = available["data"] or {}
+        actions = adapter == "dnf5daemon"
+        trusted = set(available_data.get("trusted", ()))
+        installed = (inventory["data"] or {}).get("ids", [])
+        latest_installed = set((inventory["data"] or {}).get("latest", []))
+        installed_keys = {}
+        for identity in installed:
+            name, _, arch, _ = identity.split(";")
+            installed_keys.setdefault((name, arch), []).append(identity)
+
+        def row(identity, present, *, summary="", candidate=None):
+            name, version, arch, origin = identity.split(";")
+            if present:
+                origin = origin.partition(":")[2]
+            update_version = candidate["version"] if candidate else None
+            issue = (candidate.get("issue", "") or "Check for updates again to verify this candidate."
+                     if candidate and (candidate.get("issue") or candidate.get("cached")
+                                       or updates["state"] not in {"partial", "complete"}) else "")
+            stale = (inventory["state"] != "complete"
+                     or present is False and available["state"] != "complete")
+            return dict(kind="rpm" if actions else "native", provider="system", backend=backend,
+                        package=name, name=name, package_id=identity, origin=origin, arch=arch,
+                        scope="system:" + arch, installed=present, version=version,
+                        summary=summary, update=update_version,
+                        update_package_id=candidate["id"] if candidate and not issue else "",
+                        update_issue=issue, stale=stale,
+                        writable=actions and (present is True or origin in trusted))
+
+        for (name, arch), identities in installed_keys.items():
+            matching = candidates.get((name, arch), [])
+            latest = matching[0] if len(matching) == 1 else None
+            # For install-only packages, the daemon owns the retention policy.
+            preferred = latest_installed.intersection(identities)
+            for identity in identities:
+                update = latest if (len(identities) == 1 or preferred == {identity}) else None
+                if update and update["version"] == identity.split(";")[1]:
+                    update = None
+                yield row(identity, True, candidate=update)
+        for identity, summary in available_data.get("records", []):
+            name, _, arch, _ = identity.split(";")
+            if (name, arch) not in installed_keys:
+                yield row(identity, False, summary=summary)
+        # Some PackageKit providers report an update without exposing a matching
+        # installed identity. Preserve it as a read-only candidate.
+        for key, matching in candidates.items():
+            if key not in installed_keys or len(matching) > 1:
+                for candidate in matching:
+                    yield dict(row(candidate["id"], None, candidate=candidate), writable=False)
+
+    def replace_packages(self, provider, rows):
+        records = []
+        digest = hashlib.sha256()
+        for row in rows:
+            exact = (row["kind"], row["scope"], row["origin"], row["package_id"], row["installed"])
+            variant = hashlib.sha256(json.dumps(exact).encode()).hexdigest()
+            details = json.dumps(dict(row, variant=variant, id="package:" + variant), sort_keys=True)
+            records.append((variant, provider, row["name"], row["origin"],
+                            row["installed"], bool(row.get("update")), details))
+        records.sort()
+        for record in records:
+            digest.update(record[-1].encode())
+        fingerprint = digest.hexdigest()
+        key = provider + "_packages"
+        revision = self.db.execute("SELECT fingerprint FROM revisions WHERE provider=?", (key,)).fetchone()
+        if revision and revision[0] == fingerprint:
+            return False
+        self.db.execute("DELETE FROM package_entries WHERE provider=?", (provider,))
+        self.db.executemany("INSERT OR REPLACE INTO package_entries VALUES (?,?,?,?,?,?,?)", records)
+        self.db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?)", (key, fingerprint))
+        return True
+
+    def merge_flatpak_packages(self, rows, check, failures):
+        keys = {(row["scope"], row["package"], row["origin"], row["installed"]): row for row in rows}
+        for raw, in self.db.execute("SELECT details FROM package_entries WHERE provider='flatpak'"):
+            prior = json.loads(raw)
+            scope, origin, installed = prior["scope"], prior["origin"], prior["installed"]
+            identity = scope, prior["package"], origin, installed
+            current = keys.get(identity)
+            if current is None:
+                if ((scope.split(":")[0],) in failures or (scope, installed) in failures
+                        or (scope, installed, origin) in failures):
+                    keys[identity] = dict(prior, stale=True)
+            elif (installed and prior.get("update") and not current.get("update")
+                  and prior.get("commit") == current.get("commit")
+                  and (check is None or not check.verified(scope))):
+                current.update(update=prior["update"], update_package_id="",
+                               update_issue="Check for updates again to verify this cached candidate.")
+        return self.replace_packages("flatpak", keys.values())
+
+    def package_page(self, message):
+        offset, limit = message.get("offset", 0), message.get("limit", 48)
+        query, view = message.get("text", ""), message.get("view", "all")
+        provider, repo = message.get("source", "all"), message.get("repo", "")
+        if (type(offset) is not int or type(limit) is not int or not 0 <= offset <= 1000000
+                or not 1 <= limit <= 80 or not isinstance(query, str) or len(query) > 256
+                or not isinstance(repo, str) or len(repo) > 180 or provider not in ("all", "system", "flatpak")
+                or view not in ("all", "installed", "available", "updates")):
+            raise ValueError("Invalid package query")
+        conditions, params = [], []
+        if message.get("additional") is True:
+            conditions.append("NOT EXISTS (SELECT 1 FROM sources AS app WHERE app.provider='system' "
+                              "AND app.upgradable=1 AND app.installed=1 "
+                              "AND json_extract(app.details, '$.package_id')="
+                              "json_extract(package_entries.details, '$.package_id') "
+                              "AND json_extract(app.details, '$.update_package_id') <> '')")
+        if query.strip():
+            conditions.append("instr(lower(name), lower(?)) > 0")
+            params.append(query.strip())
+        if provider != "all":
+            conditions.append("provider=?")
+            params.append(provider)
+        if repo:
+            conditions.append("origin=?")
+            params.append(repo)
+        filters = {"installed": "installed=1", "available": "installed=0", "updates": "upgradable=1"}
+        if view in filters:
+            conditions.append(filters[view])
+        where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+        with self.db:
+            # Keep the generation and rows on the same WAL snapshot.
+            self.db.execute("BEGIN")
+            generation = ":".join(row[0] for row in self.db.execute(
+                "SELECT fingerprint FROM revisions WHERE provider IN ('system_packages','flatpak_packages') "
+                "ORDER BY provider"))
+            reset = message.get("generation") not in (None, generation)
+            rows = list(self.db.execute("SELECT details FROM package_entries" + where +
+                                        " ORDER BY name COLLATE NOCASE, variant LIMIT ? OFFSET ?",
+                                        (*params, limit + 1, 0 if reset else offset)))
+        return {"rows": [json.loads(row[0]) for row in rows[:limit]], "more": len(rows) > limit,
+                "generation": generation, "reset": reset}
+
+    def repository_page(self):
+        repos = self.system_snapshot("repo_list")
+        cache = self.system_snapshot("repo_cache")["data"] or {}
+        counts = dict(self.db.execute(
+            "SELECT origin, count(*) FROM package_entries WHERE provider='system' "
+            "AND installed=0 GROUP BY origin"))
+        rows = [dict(row, **cache.get(row["id"], {}), packages=counts.get(row["id"], 0))
+                for row in repos["data"] or ()]
+        return {"rows": rows, "state": repos["state"], "warning": repos["warning"],
+                "refresh": self.system_snapshot("repositories"),
+                "receipt": next((r for r in self.receipts() if r["provider"] == "repositories"), None)}
+
+    def package_details(self, key):
+        if not isinstance(key, str) or not re.fullmatch(r"package:[a-f0-9]{64}", key):
+            raise ValueError("Invalid package identity")
+        row = self.db.execute("SELECT details FROM package_entries WHERE variant=?", (key[8:],)).fetchone()
+        if not row:
+            raise ValueError("Package no longer in this catalog")
+        return [json.loads(row[0])]
 
     @staticmethod
     def _system_update_rows(by_package, rows, state):
@@ -530,6 +730,10 @@ class Catalog:
         # An absent daemon/failed refresh must not destroy a usable snapshot.
         with self.db:
             self._record_updates(provider, updates)
+            cached = [dict(json.loads(row[0]), stale=True) for row in self.db.execute(
+                "SELECT details FROM package_entries WHERE provider=?", (provider,))]
+            if cached:
+                self.replace_packages(provider, cached)
             self.db.execute(
                 "INSERT INTO status VALUES (?,NULL,?,'') ON CONFLICT(provider) "
                 "DO UPDATE SET warning=excluded.warning", (provider, reason))
@@ -539,6 +743,15 @@ class Catalog:
             SELECT s.*, u.checked AS update_checked, u.state AS update_state,
                    u.app_count AS app_updates, u.other_count AS other_updates,
                    u.warning AS update_warning,
+                   EXISTS(SELECT 1 FROM revisions r WHERE r.provider=s.provider || '_packages')
+                       AS has_package_index,
+                   (SELECT count(*) FROM package_entries p WHERE p.provider=s.provider
+                     AND upgradable=1 AND installed=1
+                     AND json_extract(p.details,'$.writable')=1
+                     AND json_extract(p.details,'$.stale')=0
+                     AND coalesce(json_extract(p.details,'$.update_issue'),'')=''
+                     AND coalesce(json_extract(p.details,'$.update_package_id'),'')<>''
+                   ) AS package_actions,
                    CASE WHEN s.provider='system' THEN (
                        SELECT json_group_object(d.domain, json_object(
                            'state', d.state, 'checked', d.checked, 'synced', d.synced,
@@ -708,7 +921,7 @@ def candidate_rows(ids, *, checked_repos=None):
     return [candidate for matches in grouped.values() for candidate in matches], ambiguous
 
 
-def collect_system(backend, *, updates=False, repositories=False):
+def collect_system(backend, *, updates=False, repositories=False, browse_packagekit=None):
     adapter = backend
     domains = {}
     try:
@@ -731,7 +944,11 @@ def collect_system(backend, *, updates=False, repositories=False):
             from gi.repository import Gio, GLib
             native = native_dnf5()
             result = native.read_system(native.Daemon(Gio, GLib), updates=updates,
-                                        repositories=repositories)
+                                        repositories=repositories, browse=True,
+                                        read_available=repositories)
+            state, rows, warning = result["domains"]["repo_list"]
+            if rows is not None:
+                result["domains"]["repo_list"] = (state, enrich_repositories(rows), warning)
             if "updates" in result["domains"]:
                 state, data, warning = result["domains"]["updates"]
                 if data is not None:
@@ -742,12 +959,18 @@ def collect_system(backend, *, updates=False, repositories=False):
                         warning = "DNF5 reported competing exact update candidates."
                     result["domains"]["updates"] = (state, candidates, warning)
         else:
-            result = read_packagekit(updates=updates, repositories=repositories)
+            result = read_packagekit(updates=updates, repositories=repositories,
+                                     browse=browse_packagekit is not None,
+                                     available_query=browse_packagekit)
         backend = result["backend"]
         domains.update(result["domains"])
     except Exception as exc:
         warning = str(exc)
         domains["inventory"] = ("unavailable", None, warning)
+        if adapter == "dnf5daemon" or browse_packagekit is not None or repositories:
+            domains["available"] = ("unavailable", None, warning)
+        if adapter == "dnf5daemon":
+            domains["repo_list"] = ("unavailable", None, warning)
         if updates:
             domains["updates"] = ("unavailable", None, warning)
         if repositories:
@@ -874,7 +1097,7 @@ def _packagekit_inventory(pk, updates, cancel):
     return backend, by_name, available, warning
 
 
-def read_packagekit(pk=None, *, updates=False, repositories=False):
+def read_packagekit(pk=None, *, updates=False, repositories=False, browse=False, available_query=None):
     native = pk is None
     pk = pk or load_gi("PackageKitGlib")
     deadline = packagekit_read_deadline if native else contextlib.nullcontext
@@ -885,7 +1108,7 @@ def read_packagekit(pk=None, *, updates=False, repositories=False):
     domains["repository_capability"] = (
         "complete" if refresh_capable else "unsupported", refresh_capable, "")
     if props.locked:
-        for domain in ("inventory", *(("updates",) if updates else ()),
+        for domain in ("inventory", *(("available",) if browse else ()), *(("updates",) if updates else ()),
                        *(("repositories",) if repositories else ())):
             domains[domain] = ("busy", None, "PackageKit is busy with another operation.")
         return {"backend": backend, "domains": domains}
@@ -911,6 +1134,31 @@ def read_packagekit(pk=None, *, updates=False, repositories=False):
         domains["inventory"] = ("complete", {"backend": backend, "ids": sorted(ids)}, "")
     except Exception as exc:
         domains["inventory"] = ("unavailable", None, str(exc))
+    if browse:
+        available = getattr(pk.FilterEnum, "NOT_INSTALLED", None)
+        installed_filter = 1 << int(pk.FilterEnum.INSTALLED)
+        # PackageKit backends such as apt advertise the positive filter
+        # capability and accept its negated variant on a GetPackages request.
+        role = "SEARCH_NAME" if available_query is not None else "GET_PACKAGES"
+        if (available is None or not packagekit_supports(props, pk, role)
+                or not int(props.filters) & (installed_filter | (1 << int(available)))):
+            domains["available"] = ("unsupported", None, "This PackageKit backend does not list available packages.")
+        else:
+            try:
+                with deadline() as cancel:
+                    if available_query is None:
+                        packages = packagekit_result(pk, client.get_packages, 1 << int(available),
+                                                     cancel).get_package_array()
+                    else:
+                        def search(flags, *arguments):
+                            return client.search_names(flags, [available_query], *arguments)
+                        packages = packagekit_result(pk, search, 1 << int(available),
+                                                     cancel).get_package_array()
+                    records = [(packagekit_identity(pkg)[0], plain(pkg.get_summary(), 600))
+                               for pkg in packages if pkg.get_info() != pk.InfoEnum.INSTALLED]
+                domains["available"] = ("complete", {"records": records}, "")
+            except Exception as exc:
+                domains["available"] = ("unavailable", None, "Available PackageKit packages: " + str(exc))
     if updates:
         if not packagekit_supports(props, pk, "GET_UPDATES"):
             domains["updates"] = ("unsupported", None, "This PackageKit backend does not report updates.")
@@ -1039,26 +1287,44 @@ def scan_flatpak_updates(installation):
         guard.cancel()
 
 
+def flatpak_remote_refs(fp, inst, origin, *, refresh=False):
+    from gi.repository import Gio
+    with transaction_module().deadline(Gio, 20) as cancel:
+        return inst.list_remote_refs_sync_full(origin, 0 if refresh else fp.QueryFlags.ONLY_CACHED, cancel)
+
+
+def runtime_package(ref, scope, origin, *, installed):
+    commit = ref.get_commit() or ""
+    exact = ref.format_ref()
+    return dict(kind="runtime", provider="flatpak", backend="libflatpak", package=exact,
+                name=ref.get_name(), package_id=exact, origin=origin, scope=scope,
+                arch=ref.get_arch(), branch=ref.get_branch(), summary="", commit=commit,
+                installed=installed, version=commit[:12], update=None, stale=False,
+                writable=bool(origin) or installed)
+
+
 def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, locations=flatpak_locations,
-                    find_updates=scan_flatpak_updates):
+                    find_updates=scan_flatpak_updates, browse=False, repositories=False):
     fp = fp or load_gi("Flatpak")
     problems, result = [], {}
-    installations = []
+    installations, package_rows, package_failures = [], {}, set()
     app_updates, runtimes, checked_scopes, update_failures = {}, set(), set(), []
     user, system = locations()
-    for active, acquire in ((user, lambda: [fp.Installation.new_user(None)]),
-                            (system, lambda: fp.get_system_installations(None))):
+    for kind, active, acquire in (("user", user, lambda: [fp.Installation.new_user(None)]),
+                                  ("system", system, lambda: fp.get_system_installations(None))):
         if not active:
             continue
         try:
             installations.extend(acquire())
         except Exception as exc:
             problems.append(str(exc))
+            package_failures.add((kind,))
     if not installations:
         if problems:
             raise RuntimeError("; ".join(problems))
         return ProviderRead([], "No existing Flatpak installation found.", "libflatpak",
-                            UpdateCheck("complete", 0, 0) if updates else None)
+                            UpdateCheck("complete", 0, 0) if updates else None,
+                            packages=[] if browse else None)
     if updates and problems:
         update_failures.append("Some Flatpak installations could not be opened.")
     for inst in installations:
@@ -1069,7 +1335,7 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
         except Exception as exc:
             problems.append(f"{scope}: {exc}")
             installed = None
-        if updates:
+        if updates and not browse:
             if installed is None:
                 update_failures.append(f"{scope}: Flatpak installation state is unavailable.")
             else:
@@ -1088,15 +1354,65 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                     checked_scopes.add(scope)
                 except Exception:
                     update_failures.append(f"{scope}: Flatpak update discovery did not complete.")
+        runtime_inventory = None
+        if browse:
+            try:
+                runtime_inventory = inst.list_installed_refs_by_kind(fp.RefKind.RUNTIME, None)
+                for ref in runtime_inventory:
+                    row = runtime_package(ref, scope, ref.get_origin() or "", installed=True)
+                    if (scope, row["origin"], row["package"]) in runtimes:
+                        row["update"] = "Available"
+                    package_rows[scope, row["package"], row["origin"]] = row
+            except Exception as exc:
+                problems.append(f"{scope} · installed runtimes: {exc}")
+                package_failures.add((scope, True))
+        installed_by_ref = {ref.format_ref(): ref for ref in (*(installed or ()), *(runtime_inventory or ()))}
         try:
             remotes = inst.list_remotes(None)
         except Exception as exc:
             problems.append(f"{scope}: {exc}")
+            package_failures.add((scope, False))
+            if updates and browse:
+                update_failures.append(f"{scope} · configured remotes could not be read.")
             remotes = []
         for remote in remotes:
             if remote.get_disabled() or remote.get_noenumerate():
                 continue
             origin = remote.get_name()
+            if browse:
+                try:
+                    refs = flatpak_remote_refs(fp, inst, origin, refresh=repositories)
+                    address = urlsplit(remote.get_url() or "")
+                    trusted = (remote.get_gpg_verify() and address.scheme == "https"
+                               and address.hostname and address.username is None
+                               and address.password is None and not address.query and not address.fragment)
+                    for ref in refs:
+                        if ref.get_arch() != fp.get_default_arch():
+                            continue
+                        key = scope, ref.format_ref(), origin
+                        current = installed_by_ref.get(key[1])
+                        if current and (current.get_origin() or "") != origin:
+                            continue
+                        newer = (updates and current and ref.get_commit()
+                                 and current.get_commit() != ref.get_commit())
+                        if ref.get_kind() == fp.RefKind.RUNTIME:
+                            if current and newer:
+                                runtimes.add(key)
+                                package_rows[key]["update"] = ref.get_commit()[:12]
+                                package_rows[key]["update_package_id"] = ref.get_commit()
+                                if not trusted:
+                                    package_rows[key]["update_issue"] = "This runtime remote does not meet the signed HTTPS apply policy."
+                            elif not current:
+                                package_rows[key] = dict(runtime_package(ref, scope, origin, installed=False),
+                                                         stale=runtime_inventory is None,
+                                                         writable=bool(trusted and ref.get_commit()))
+                        elif newer:
+                            app_updates[key] = ref.get_commit()[:12]
+                except Exception as exc:
+                    problems.append(f"{scope} · {origin} runtime cache: {exc}")
+                    package_failures.add((scope, False, origin))
+                    if updates:
+                        update_failures.append(f"{scope} · {origin}: remote refs are unavailable.")
             try:
                 arch = fp.get_default_arch()
                 folder = remote.get_appstream_dir(arch)
@@ -1111,6 +1427,11 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                                                           else dataclasses.replace(item, installed=None))
             except Exception as exc:
                 problems.append(f"{scope} · {origin}: {exc}")
+        if browse and updates:
+            if installed is None or runtime_inventory is None:
+                update_failures.append(f"{scope} · installed Flatpak state is unavailable.")
+            if not any(warning.startswith(scope + " · ") for warning in update_failures):
+                checked_scopes.add(scope)
         for ref in installed or ():
             origin = ref.get_origin() or ""
             identity = scope, origin, ref.format_ref()
@@ -1133,7 +1454,9 @@ def flatpak_sources(*, updates=False, fp=None, catalog=flatpak_catalog, location
                                 "; ".join(update_failures), frozenset(checked_scopes))
         else:
             check = UpdateCheck("complete", matched, len(runtimes))
-    return ProviderRead(list(result.values()), "; ".join(problems), "libflatpak", check)
+    return ProviderRead(list(result.values()), "; ".join(problems), "libflatpak", check,
+                        packages=list(package_rows.values()) if browse else None,
+                        package_failures=frozenset(package_failures))
 
 
 TRANSACTION_REQUESTS = frozenset({"plan_transaction", "plan_updates", "confirm_transaction", "dismiss_transaction"})
@@ -1153,6 +1476,35 @@ def _native_sibling(module):
         sys.modules.pop(name, None)
         raise
     return module
+
+
+@functools.lru_cache(maxsize=1)
+def repository_module():
+    return _native_sibling("gofr_repositories")
+
+
+def enrich_repositories(rows):
+    def public_url(address):
+        try:
+            url = urlsplit(address)
+            return url._replace(netloc=url.netloc.rpartition("@")[2], query="", fragment="").geturl()
+        except ValueError:
+            return ""
+
+    helper = repository_module()
+    for row in rows:
+        row["revision"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        for field in ("metalink", "mirrorlist"):
+            row[field] = public_url(row.get(field, ""))
+        row["baseurl"] = [public_url(address) for address in row.get("baseurl", ())]
+        if row["id"].startswith(helper.PREFIX):
+            try:
+                info = helper.managed(row["id"])
+                if info is not None:
+                    row["managed"] = info
+            except (OSError, ValueError):
+                pass
+    return rows
 
 
 def transaction_module():
@@ -1198,7 +1550,7 @@ class Bridge:
         self.managed_system = providers is None
         self.providers = providers or {
             "system": lambda **options: collect_system(self.rpm_backend, **options),
-            "flatpak": flatpak_sources,
+            "flatpak": functools.partial(flatpak_sources, browse=True),
         }
         self.refreshing = set()
         self.lock = threading.Lock()
@@ -1206,10 +1558,11 @@ class Bridge:
         self.tx_api = tx_api
         self.operation = None
         self.refresh_lease = None
+        self.repo_review = None
         self.alive = threading.Event()
         self.alive.set()
 
-    def refresh(self, updates=False, only=None, repositories=False, recheck=False):
+    def refresh(self, updates=False, only=None, repositories=False, recheck=False, browse_packagekit=None):
         with self.lock:
             if self.refreshing or self.operation is not None:
                 return False
@@ -1230,27 +1583,38 @@ class Bridge:
                 return False
             if self.reviews is not None:
                 self.reviews.invalidate()
+            self.repo_review = None
             self.refreshing.update(providers)
         for provider, collect in providers.items():
-            threading.Thread(target=self._refresh, args=(provider, collect, updates, repositories, recheck),
+            threading.Thread(target=self._refresh, args=(provider, collect, updates, repositories, recheck, browse_packagekit),
                              daemon=True, name="catalog-" + provider).start()
         return bool(providers)
 
     def _select(self, db, app, variant, action):
-        return self.tx_api.Selection.from_snapshot(app, variant, action, db.details(app))
+        if isinstance(app, str) and app.startswith("package:"):
+            rows = db.package_details(app)
+            if not rows[0]["writable"]:
+                raise self.tx_api.unavailable("This provider offers package browsing only for this source.")
+        else:
+            rows = db.details(app)
+        return self.tx_api.Selection.from_snapshot(app, variant, action, rows)
 
     def _update_selections(self, db):
         states = {row["provider"]: row["update_state"] for row in db.status()}
         candidates = {}
         skipped = 0
         for row in db.db.execute(
-            "SELECT app, variant, details FROM sources WHERE upgradable=1 ORDER BY app, variant"
+            "SELECT app, variant, details FROM sources WHERE upgradable=1 "
+            "UNION ALL SELECT 'package:' || variant, variant, details FROM package_entries "
+            "WHERE upgradable=1 ORDER BY app, variant"
         ):
             item = json.loads(row["details"])
             provider = item["provider"]
             adapter = self.reviews.adapters.get(provider)
             if (getattr(adapter, "plan_updates", None) is None
-                    or states.get(provider) != "complete"
+                    or item.get("writable") is False
+                    or item.get("kind", "app") == "app" and states.get(provider) != "complete"
+                    or item.get("kind", "app") != "app" and not item.get("update_package_id")
                     or provider == "system" and not item.get("update_package_id")):
                 skipped += 1
                 continue
@@ -1269,7 +1633,7 @@ class Bridge:
                 raise self.tx_api.changed()
             candidates.setdefault(identity, (exact, selected))
             if len(candidates) > self.tx_api.MAX_OPERATIONS:
-                raise self.tx_api.unavailable("The update set is too large. Update apps individually.")
+                raise self.tx_api.unavailable("The update set is too large. Update packages individually.")
         return tuple(item[1] for item in candidates.values()), skipped
 
     def transaction(self, message):
@@ -1290,6 +1654,7 @@ class Bridge:
             if op in {"plan_transaction", "plan_updates"}:
                 # A new intent invalidates earlier tickets even if it fails.
                 self.reviews.invalidate()
+                self.repo_review = None
                 try:
                     value = (self._select(self.catalog, message.get("app"), message.get("variant"),
                                           message.get("action")) if op == "plan_transaction" else None)
@@ -1307,6 +1672,118 @@ class Bridge:
             self.operation = job
         job.start()
 
+    def repository_request(self, message):
+        ident, op = message["id"], message["op"]
+        with self.lock:
+            if self.rpm_backend != "dnf5daemon" or not self.reviews or "system" not in self.reviews.adapters:
+                self.send({"id": ident, "error": "Repository changes require Fedora DNF5 and a writable launch."})
+                return
+            if self.operation is not None or self.refreshing:
+                self.send({"id": ident, "error": "A package or catalog request is already running."})
+                return
+            self.reviews.invalidate()
+            review = self.repo_review
+            self.repo_review = None
+            self.operation = threading.Thread(target=self._run_repository,
+                                              args=(ident, op, message, review), name="strata-repository")
+            self.operation.start()
+
+    def _run_repository(self, ident, op, message, review):
+        from gi.repository import Gio, GLib
+        helper = repository_module()
+        lease = None
+        submitted = False
+        receipt = None
+        response = {"id": ident, "error": "The local repository service could not finish."}
+        try:
+            lease = native_lock(self.path)
+            daemon = native_dnf5().Daemon(Gio, GLib)
+            with daemon.session() as session:
+                current = {row["id"]: row for row in enrich_repositories(session.repositories())}
+                if op == "plan_repository":
+                    operation, repo_id = message.get("operation"), message.get("repo")
+                    if not isinstance(repo_id, str) or not native_dnf5().REPO.fullmatch(repo_id):
+                        raise ValueError("Invalid repository ID.")
+                    before = current.get(repo_id)
+                    managed = (before or {}).get("managed")
+                    entry = None
+                    if operation in ("add", "edit"):
+                        entry = helper.validate(message.get("entry"))
+                        if entry["id"] != repo_id:
+                            raise ValueError("A repository ID cannot be changed.")
+                    if operation == "add" and before is not None:
+                        raise ValueError("A configured repository already uses this ID.")
+                    if operation in ("edit", "delete") and (not managed or before["enabled"] or managed["enabled"]):
+                        raise ValueError("Editing and removal require a disabled Strata-managed repository.")
+                    if operation in ("enable", "disable"):
+                        enabled = operation == "enable"
+                        if before is None or before["enabled"] == enabled:
+                            raise ValueError("That repository state changed. Reload and try again.")
+                        if managed and managed["enabled"] != before["enabled"]:
+                            raise ValueError("A system override controls this repository. Use DNF to clear the override.")
+                        if managed and enabled and not (before["pkg_gpgcheck"] and before["repo_gpgcheck"]):
+                            raise ValueError("A system override has disabled the custom repository’s signature checks.")
+                    elif operation not in ("add", "edit", "delete"):
+                        raise ValueError("Unknown repository operation.")
+                    ticket = secrets.token_urlsafe(32)
+                    entry = entry or (managed or {}).get("entry")
+                    self.repo_review = (ticket, time.monotonic() + 90, repo_id, operation, before, entry)
+                    data = {"ticket": ticket, "repo": repo_id, "operation": operation, "entry": entry,
+                            "before": before}
+                else:
+                    if not self.alive.is_set() or not review or message.get("ticket") != review[0] or time.monotonic() > review[1]:
+                        raise ValueError("The repository review expired. Review the change again.")
+                    _, _, repo_id, operation, before, entry = review
+                    if current.get(repo_id) != before:
+                        raise ValueError("This repository changed. Review it again.")
+                    managed = (before or {}).get("managed")
+                    if not self.alive.is_set():
+                        raise ValueError("The repository review window closed.")
+                    receipt = {"application": repo_id, "action": operation}
+                    with contextlib.closing(Catalog(self.path)) as db:
+                        db.save_receipt("repositories", "submitted", receipt)
+                    submitted = True
+                    self.send({"event": "transaction", "phase": "applying", "percentage": None})
+                    if entry is not None:
+                        helper.apply({"operation": operation, "entry": entry,
+                                      "revision": managed["revision"] if managed else None}, Gio, GLib)
+                    else:
+                        session.set_repository_enabled(repo_id, operation == "enable")
+            if submitted:
+                with daemon.session() as session:
+                    observed = {row["id"]: row for row in enrich_repositories(session.repositories())}.get(repo_id)
+                if operation == "delete":
+                    valid = observed is None
+                else:
+                    valid = observed is not None and observed["enabled"] == (operation == "enable")
+                    if valid and entry is not None:
+                        valid = ((observed.get("managed") or {}).get("entry") == entry
+                                 and observed["pkg_gpgcheck"] and observed["repo_gpgcheck"])
+                if not valid:
+                    raise ValueError("The repository change could not be verified. Review the current configuration before retrying.")
+                data = {"status": "applied"}
+            response = {"id": ident, "data": data}
+        except BlockingIOError:
+            response = {"id": ident, "error": "Another Strata Software window is using the package providers."}
+        except (ValueError, OSError, GLib.Error) as exc:
+            response = {"id": ident, "error": str(exc)[:600], "uncertain": submitted}
+        except Exception:
+            response["uncertain"] = submitted
+        finally:
+            if submitted and receipt:
+                with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(Catalog(self.path)) as db:
+                    db.save_receipt("repositories", "uncertain" if "error" in response else "verified",
+                                    receipt | {"message": response.get("error", "")})
+            if lease is not None:
+                os.close(lease)
+            with self.lock:
+                self.operation = None
+                if submitted:
+                    self.send({"event": "transaction", "phase": "idle", "percentage": None})
+            if submitted and self.alive.is_set():
+                self.refresh(updates=True, only="system")
+            self.send(response)
+
     def _run_transaction(self, ident, op, value):
         commit = op == "confirm_transaction"
         refresh = False
@@ -1322,7 +1799,7 @@ class Bridge:
             provider = plan.selection.provider
             data = {
                 "application": plan.selection.label if len(plan.selections) == 1
-                               else f"{len(plan.selections)} app updates",
+                               else f"{len(plan.selections)} software updates",
                 "scope": plan.selection.scope, "backend": plan.backend, "action": plan.selection.action,
                 "changes": [change.payload() for change in plan.changes],
             }
@@ -1362,7 +1839,7 @@ class Bridge:
             try:
                 lease = native_lock(self.path)
             except BlockingIOError as exc:
-                raise self.tx_api.Rejected("busy", "Another GOFR window is using the package providers.") from exc
+                raise self.tx_api.Rejected("busy", "Another Strata Software window is using the package providers.") from exc
             except OSError as exc:
                 raise self.tx_api.Rejected("lock", "The local package service could not acquire its transaction lock.") from exc
             progress("checking", None)
@@ -1371,8 +1848,8 @@ class Bridge:
                     result = self.reviews.accept(
                         value, lambda *args: self._select(db, *args), progress, check_client,
                         on_dispatch=journal, on_verified=lambda _: finish_receipt("verified"))
-                check_updates = result["provider"] == "batch"
-                refresh = True if check_updates else result["provider"]
+                check_updates = True
+                refresh = True if result["provider"] == "batch" else result["provider"]
             elif op == "plan_updates":
                 with contextlib.closing(Catalog(self.path)) as db:
                     result = self.reviews.stage_updates(*self._update_selections(db))
@@ -1409,13 +1886,21 @@ class Bridge:
             self.reviews.invalidate()
         self.catalog.close()
 
-    def _refresh(self, provider, collect, updates, repositories=False, recheck=False):
+    def _refresh(self, provider, collect, updates, repositories=False, recheck=False,
+                 browse_packagekit=None):
         started = time.perf_counter()
         try:
             with contextlib.closing(Catalog(self.path)) as db:
                 try:
                     if provider == "system" and self.managed_system:
-                        read = collect(updates=updates, **({"repositories": True} if repositories else {}))
+                        options = {"updates": updates}
+                        if repositories:
+                            options["repositories"] = True
+                        if browse_packagekit:
+                            options["browse_packagekit"] = True
+                        read = collect(**options)
+                    elif provider == "flatpak" and self.managed_system:
+                        read = collect(updates=updates, repositories=repositories)
                     else:
                         read = collect(updates=updates)
                     collected = time.perf_counter()
@@ -1425,9 +1910,14 @@ class Bridge:
                             "SELECT count(*) FROM sources WHERE provider='system'").fetchone()[0]
                     else:
                         rows, warning, backend = read
-                        changed = db.replace(provider, rows, warning[:600], backend,
-                                             updates=getattr(read, "updates", None),
-                                             inventory_available=getattr(read, "inventory_available", None))
+                        with db.db:
+                            package_rows = getattr(read, "packages", None)
+                            package_changed = (package_rows is not None and db.merge_flatpak_packages(
+                                package_rows, read.updates, read.package_failures))
+                            changed = db.replace(provider, rows, warning[:600], backend,
+                                                 updates=getattr(read, "updates", None),
+                                                 inventory_available=getattr(read, "inventory_available", None))
+                        changed = changed or package_changed
                         count = len(rows)
                     if recheck:
                         self._recheck(db, provider)
@@ -1505,6 +1995,14 @@ class Bridge:
             return page
         if op == "details":
             return {"variants": self.catalog.details(message["app"])}
+        if op == "packages":
+            return self.catalog.package_page(message)
+        if op == "package_details":
+            return {"variants": self.catalog.package_details(message.get("package"))}
+        if op == "repositories":
+            return self.catalog.repository_page()
+        if op == "import_repositories":
+            return {"rows": repository_module().parse_config(message.get("text"), imported=True)}
         if op == "status":
             return {"sources": self.catalog.status(), "busy": bool(self.refreshing),
                     "transaction_busy": self.operation is not None, "receipts": self.catalog.receipts()}
@@ -1512,7 +2010,12 @@ class Bridge:
             return self.catalog.system_updates(message.get("offset", 0), message.get("limit", 48),
                                                message.get("generation"))
         if op == "refresh_repositories":
-            return {"started": self.refresh(updates=True, only="system", repositories=True)}
+            return {"started": self.refresh(updates=True, repositories=True)}
+        if op == "load_package_availability":
+            query = message.get("text")
+            if not isinstance(query, str) or not re.fullmatch(r"[A-Za-z0-9.+_-]{3,180}", query):
+                raise ValueError("Enter at least three characters from a package name.")
+            return {"started": self.refresh(only="system", browse_packagekit=query)}
         if op == "recheck_operation":
             provider = message.get("provider")
             if provider not in ("system", "flatpak"):
@@ -1622,14 +2125,20 @@ def main():
     for raw in sys.stdin.buffer:
         request_id = None
         try:
-            if len(raw) > 8192:
+            if len(raw) > 400000:
                 raise ValueError("Request too large")
             msg = json.loads(raw)
             request_id = msg["id"]
             if type(request_id) is not int or request_id < 0:
                 raise ValueError("Invalid request ID")
-            if msg.get("op") in TRANSACTION_REQUESTS:
+            op = msg.get("op")
+            if op != "import_repositories" and len(raw) > 8192:
+                raise ValueError("Request too large")
+            if op in TRANSACTION_REQUESTS:
                 service.transaction(msg)
+                continue
+            if op in {"plan_repository", "confirm_repository"}:
+                service.repository_request(msg)
                 continue
             result = service.handle(msg)
             send({"id": request_id, "data": result})

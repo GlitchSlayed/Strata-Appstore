@@ -4,7 +4,7 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "gofr-app-center")
+set(BINARY_NAME "strata-software")
 
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
@@ -128,6 +128,7 @@ endif()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_catalog.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_transactions.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_dnf5.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../app_center/native/gofr_repositories.py"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../LICENSE"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)

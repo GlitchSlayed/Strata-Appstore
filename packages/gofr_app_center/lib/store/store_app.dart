@@ -111,7 +111,7 @@ class _StoreAppState extends State<StoreApp> with WidgetsBindingObserver {
       child: YaruTheme(
         data: widget.themeData,
         builder: (context, yaru, child) => MaterialApp(
-          title: 'Strata Appstore',
+          title: 'Strata Software',
           theme: yaru.theme.customize(locale: locale),
           darkTheme: yaru.darkTheme.customize(locale: locale),
           highContrastTheme: yaruHighContrastLight.customize(
@@ -176,7 +176,7 @@ class _StoreAppHome extends StatelessWidget {
           minPageSize: 360,
         ),
         appBar: YaruWindowTitleBar(
-          title: const Text('Strata Appstore'),
+          title: const Text('Strata Software'),
           border: BorderSide.none,
           backgroundColor: YaruMasterDetailTheme.of(context).sideBarColor,
         ),

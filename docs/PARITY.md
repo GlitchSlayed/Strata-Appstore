@@ -1,4 +1,4 @@
-# Strata Appstore parity plan
+# Strata Software parity plan
 
 The layers are intentional: **AppStream** for app metadata; **the official DNF5 daemon on Fedora-family systems**, **PackageKit elsewhere**, and independently **libflatpak** for Flatpaks. Only one system-package backend is selected. Missing services fail visibly; the app does not invoke package-manager CLIs or read the RPM database. No Snap backend is built.
 

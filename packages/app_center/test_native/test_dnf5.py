@@ -44,11 +44,15 @@ class Session:
     def checked_repositories(self):
         return self.daemon.signed
 
-    def packages(self, scope, *, names=(), limit_latest=False):
+    def repositories(self):
+        return [{"id": "fedora", "enabled": True, "pkg_gpgcheck": True, "repo_gpgcheck": False}]
+
+    def packages(self, scope, *, names=(), limit_latest=False, exact=None):
         self.daemon.events.append(("read", self.path, scope, names))
         values = {"installed": self.rows, "available": self.daemon.candidates,
                   "upgrades": self.daemon.candidates}[scope]
-        return tuple(p for p in values if not names or p.name in names)
+        return tuple(p for p in values if (not names or p.name in names)
+                     and (exact is None or (p.name, p.version, p.arch, p.repo) == exact))
 
     def call(self, iface, method, signature, args, result, **flags):
         assert not self.closed, "closed native session"
@@ -113,6 +117,25 @@ class DnfInventoryTests(unittest.TestCase):
                         {"ID":"opensuse-tumbleweed","ID_LIKE":"opensuse suse"}):
             self.assertEqual(cat.rpm_backend(release), "packagekit")
 
+    def test_routine_check_never_opens_an_available_repository_session(self):
+        daemon = Daemon(installed=(OLD,))
+        read = dnf.read_system(daemon, updates=True, browse=True, read_available=False)
+        self.assertEqual(set(read["domains"]), {"inventory", "repo_list", "repository_capability"})
+        openings = [event[1] for event in daemon.events if event[0] == "open"]
+        self.assertTrue(openings)
+        self.assertFalse(any(options.get("available", False) for options in openings))
+
+    def test_stream_and_typed_rows_share_the_zero_epoch_identity(self):
+        identity = dict(name="nano", arch="x86_64", repo_id="fedora", is_installed=False,
+                        full_nevra="nano-0:9.2-1.fc45.x86_64")
+        stream = dnf.Package.parse(dict(identity, evr="0:9.2-1.fc45"))
+        typed = dnf.Package.parse(dict(identity, evr="9.2-1.fc45"))
+        self.assertEqual(stream, typed)
+        self.assertEqual(stream.get_id(), "nano;9.2-1.fc45;x86_64;fedora")
+        explicit = dnf.Package.parse(dict(identity, evr="2:9.2-1.fc45",
+                                         full_nevra="nano-2:9.2-1.fc45.x86_64"))
+        self.assertEqual(explicit.get_id(), "nano;2:9.2-1.fc45;x86_64;fedora")
+
     def test_inventory_preserves_epoch_repo_and_exact_independent_architectures(self):
         x86 = package(arch="i686", installed=True)
         transport = Daemon(installed=(OLD,x86), candidates=(NEW,))
@@ -158,6 +181,19 @@ class DnfReviewTests(unittest.TestCase):
         self.assertTrue(state["ticket"])
         self.assertFalse(any(e[1] == "do_transaction" for e in daemon.events))
         return chosen, reviews, state
+
+    def test_package_install_binds_the_exact_available_version_arch_and_repository(self):
+        older = package(version="1:1-1.fc45", repo="updates")
+        other_repo = package(version=NEW.version, repo="fedora")
+        installed_other_arch = package(arch="i686", installed=True)
+        daemon = Daemon(installed=(installed_other_arch,), candidates=(older, other_repo, NEW),
+                        solver=(goal("Install", NEW),))
+        requested = dataclasses.replace(selection(), kind="rpm", origin=NEW.repo,
+                                       package_id=NEW.get_id(), scope="system:" + NEW.arch)
+        adapter = backend(daemon)
+        plan = adapter.plan(requested)
+        self.assertEqual([row.target for row in plan.changes], [NEW.get_id()])
+        adapter.discard(plan)
 
     def test_install_applies_same_session_and_same_goal_only_after_confirmation(self):
         daemon = Daemon(solver=(goal("Install",NEW), goal("Install",DEP)),
@@ -219,13 +255,15 @@ class DnfReviewTests(unittest.TestCase):
         self.assertEqual(state["changes"][0]["previous_version"],OLD.version)
         self.assertEqual(reviews.accept(state["ticket"],lambda *_:chosen,lambda *_:None)["status"],"applied")
 
-    def test_remove_does_not_autoremove_or_continue_after_reverse_dependency(self):
+    def test_remove_reviews_reverse_dependencies_without_autoremove(self):
         dependency = package(name="editor-desktop", installed=True)
-        unwanted = Daemon(installed=(OLD,dependency),
-                          solver=(goal("Remove",OLD),goal("Remove",dependency)))
-        with self.assertRaisesRegex(tx.Rejected,"removing another"):
-            backend(unwanted).plan(selection("remove"))
-        self.assertTrue(unwanted.sessions[0].closed)
+        reviewed = Daemon(installed=(OLD, dependency), after=(),
+                          solver=(goal("Remove", OLD), goal("Remove", dependency)))
+        selection_, reviews, state = self.invoke(backend(reviewed), reviewed, "remove")
+        self.assertEqual([row["primary"] for row in state["changes"]], [True, False])
+        self.assertTrue(reviewed.events[0][1]["keep_dependencies"])
+        self.assertEqual(reviews.accept(state["ticket"], lambda *_: selection_,
+                                        lambda *_: None)["status"], "applied")
         daemon = Daemon(installed=(OLD,dependency), solver=(goal("Remove",OLD),), after=(dependency,))
         chosen,reviews,state = self.invoke(backend(daemon),daemon,"remove")
         self.assertTrue(daemon.events[0][1]["keep_dependencies"])

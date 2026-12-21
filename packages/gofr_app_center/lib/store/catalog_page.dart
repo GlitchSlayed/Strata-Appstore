@@ -7,6 +7,8 @@ import 'package:gofr_app_center/catalog.dart';
 import 'package:gofr_app_center/layout.dart';
 import 'package:gofr_app_center/profile.dart';
 import 'package:gofr_app_center/store/details.dart';
+import 'package:gofr_app_center/store/packages_page.dart';
+import 'package:gofr_app_center/store/repositories_page.dart';
 import 'package:gofr_app_center/store/store_pages.dart';
 import 'package:gofr_app_center/store/store_theme.dart';
 import 'package:gofr_app_center/store/transaction_review.dart';
@@ -85,7 +87,9 @@ class CatalogPageState extends State<CatalogPage> {
 
   void _changed() {
     if (!mounted) return;
-    if (catalog.ready && catalog.revision != revision && view != 'sources') {
+    if (catalog.ready &&
+        catalog.revision != revision &&
+        !const {'sources', 'packages', 'repositories'}.contains(view)) {
       revision = catalog.revision;
       if (debounce?.isActive != true) unawaited(_load());
     }
@@ -223,7 +227,11 @@ class CatalogPageState extends State<CatalogPage> {
   }
 
   void focusSearch() {
-    if (view == 'sources') return;
+    if (view == 'sources' || view == 'repositories') return;
+    if (view == 'packages') {
+      focus.requestFocus();
+      return;
+    }
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
     final inner = focus.descendants
         .where((node) => node.canRequestFocus)
@@ -237,6 +245,14 @@ class CatalogPageState extends State<CatalogPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (view == 'packages') {
+      return PackagesPage(
+        catalog: catalog,
+        initialQuery: widget.initialQuery,
+        focus: focus,
+      );
+    }
+    if (view == 'repositories') return RepositoriesPage(catalog: catalog);
     final sources = view == 'sources';
     final discover = view == 'all';
     final updates = view == 'updates';
@@ -318,7 +334,7 @@ class CatalogPageState extends State<CatalogPage> {
                               if (catalog.error case final String error)
                                 SliverToBoxAdapter(
                                   child: _CatalogNotice(
-                                    message: 'The local catalog is unavailable. Reopen Strata Appstore to reconnect.',
+                                    message: 'The local catalog is unavailable. Reopen Strata Software to reconnect.',
                                     detail: error,
                                   ),
                                 )
@@ -415,9 +431,7 @@ class CatalogPageState extends State<CatalogPage> {
                                     ),
                                   ),
                                 ),
-                              if (updates &&
-                                  source != 'flatpak' &&
-                                  catalog.ready)
+                              if (updates && catalog.ready)
                                 SliverPadding(
                                   padding: const EdgeInsets.fromLTRB(
                                     24,
@@ -430,8 +444,10 @@ class CatalogPageState extends State<CatalogPage> {
                                       key: ValueKey((
                                         'other-packages',
                                         catalog.revision,
+                                        source,
                                       )),
                                       catalog: catalog,
+                                      source: source,
                                     ),
                                   ),
                                 ),
@@ -482,8 +498,9 @@ class CatalogPageState extends State<CatalogPage> {
       catalog.sources.any(
         (status) =>
             catalog.supportsTransactionPlan(status['provider'] as String) &&
-            status['update_state'] == 'complete' &&
-            (status['app_updates'] as int? ?? 0) > 0,
+            ((status['package_actions'] as int? ?? 0) > 0 ||
+                status['update_state'] == 'complete' &&
+                    (status['app_updates'] as int? ?? 0) > 0),
       );
 
   Future<void> _reviewUpdates() async {
@@ -500,7 +517,7 @@ class CatalogPageState extends State<CatalogPage> {
       final plan = TransactionPlan(result);
       if (plan.ticket == null) {
         throw const CatalogRequestError(
-          'The app updates could not be reviewed.',
+          'The software updates could not be reviewed.',
         );
       }
       await Navigator.of(context, rootNavigator: true).push<bool>(
@@ -634,7 +651,8 @@ class CatalogPageState extends State<CatalogPage> {
                       as RecordMap?,
             ),
           for (final receipt in catalog.receipts)
-            if (source == 'all' || source == receipt['provider'])
+            if (receipt['provider'] != 'repositories' &&
+                (source == 'all' || source == receipt['provider']))
               _OperationReceipt(catalog: catalog, receipt: receipt),
           for (final provider in _visibleProviders)
             Padding(
@@ -826,8 +844,13 @@ class AppIcon extends StatelessWidget {
 }
 
 class _OtherPackages extends StatefulWidget {
-  const _OtherPackages({required this.catalog, super.key});
+  const _OtherPackages({
+    required this.catalog,
+    required this.source,
+    super.key,
+  });
   final Catalog catalog;
+  final String source;
 
   @override
   State<_OtherPackages> createState() => _OtherPackagesState();
@@ -847,7 +870,10 @@ class _OtherPackagesState extends State<_OtherPackages> {
       error = null;
     });
     try {
-      final result = await widget.catalog.send('system_updates', {
+      final result = await widget.catalog.send('packages', {
+        'view': 'updates',
+        'source': widget.source,
+        'additional': true,
         'offset': rows.length,
         'limit': 48,
         if (generation != null) 'generation': generation,
@@ -868,25 +894,12 @@ class _OtherPackagesState extends State<_OtherPackages> {
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
-    title: const Text('Other system packages'),
+    title: const Text('Package and runtime updates'),
     onExpansionChanged: (expanded) {
       if (expanded && rows.isEmpty) unawaited(_load());
     },
     children: [
-      for (final row in rows)
-        ListTile(
-          title: Text(row['name'] as String),
-          subtitle: Text(
-            [
-              row['version'],
-              row['arch'],
-              row['repo'],
-              if (row['cached'] == true) 'Cached candidate',
-              if (row['issue'] case final String issue when issue.isNotEmpty)
-                issue,
-            ].join(' · '),
-          ),
-        ),
+      for (final row in rows) PackageTile(catalog: widget.catalog, row: row),
       if (loading) const LinearProgressIndicator(),
       if (error != null) Text(error!),
       if (more && !loading)
@@ -895,7 +908,7 @@ class _OtherPackagesState extends State<_OtherPackages> {
           child: Text(error == null ? 'Load more packages' : 'Retry'),
         ),
       if (!more && rows.isEmpty)
-        const Text('No additional package candidates listed.'),
+        const Text('No additional package or runtime updates listed.'),
     ],
   );
 }
@@ -1049,7 +1062,8 @@ class _Sources extends StatelessWidget {
           ),
         ],
       for (final receipt in catalog.receipts)
-        _OperationReceipt(catalog: catalog, receipt: receipt),
+        if (receipt['provider'] != 'repositories')
+          _OperationReceipt(catalog: catalog, receipt: receipt),
       const SizedBox(height: 24),
       if (catalog.transactionWarning case final String warning) Text(warning),
       Text(

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Strata Appstore
-GenericName=Software Store
-Comment=Find and manage system packages and Flatpak applications
-Exec=gofr-app-center
+Name=Strata Software
+GenericName=Package Manager
+Comment=Find and manage apps, packages, runtimes, and repositories
+Exec=strata-software
 Icon=io.github.GlitchSlayed.GofrAppCenter
 Terminal=false
 StartupNotify=true

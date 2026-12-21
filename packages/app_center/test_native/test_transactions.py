@@ -461,6 +461,7 @@ class FakeFlatpak:
         mock.set_force_uninstall.side_effect = lambda on: self.config.append(("force",on))
         mock.set_no_interaction.side_effect = lambda on: self.config.append(("interaction",on))
         mock.set_disable_prune.side_effect = lambda on: self.config.append(("no-prune",on))
+        mock.set_disable_auto_pin.side_effect = lambda on: self.config.append(("no-auto-pin", on))
         def signal(name, *args):
             self.signal_calls.append(name)
             return callbacks[name](mock,*args)
@@ -508,6 +509,49 @@ class FlatpakTests(unittest.TestCase):
         a.apply(plan,Mock(),Mock())
         self.assertEqual(fake.deployed,[FLAT.package,RUNTIME])
         self.assertIn(("no-deploy",False),fake.config)
+
+    def test_runtime_install_and_update_pin_and_bind_exact_commits(self):
+        selected = dataclasses.replace(select(FLAT), kind="runtime", package=RUNTIME,
+                                       commit=A, version=A[:12])
+        fake = FakeFlatpak(operations=[Operation(ref=RUNTIME)])
+        adapter = fake.adapter()
+        plan = adapter.plan(selected)
+        self.assertEqual(plan.changes[0].target, RUNTIME)
+        self.assertFalse(fake.deployed)
+        self.assertIn(("install", ("flathub", RUNTIME, None)), fake.config)
+        self.assertIn(("no-auto-pin", False), fake.config)
+        adapter.apply(plan, Mock(), Mock())
+        self.assertEqual(fake.installed[RUNTIME], ("flathub", A))
+
+        fake.operations = [Operation(ref=RUNTIME, kind="update", commit=B)]
+        exact = dataclasses.replace(selected, installed=True, action="update", update=B[:12],
+                                    update_package_id=B)
+        adapter.apply(adapter.plan(exact), Mock(), Mock())
+        self.assertEqual(fake.installed[RUNTIME], ("flathub", B))
+        fake.installed[RUNTIME] = ("flathub", A)
+        fake.operations = [Operation(ref=RUNTIME, kind="update", commit=A)]
+        with self.assertRaises(tx.Rejected):
+            adapter.plan(exact)
+
+    def test_runtime_removal_refuses_installed_app_dependency(self):
+        fake = FakeFlatpak(operations=[Operation(ref=RUNTIME, kind="remove")], installed=True)
+        fake.installed[RUNTIME] = ("flathub", A)
+        list_refs = fake.list_installed
+
+        def with_metadata(kind, cancel):
+            refs = list_refs(kind, cancel)
+            for ref in refs:
+                ref.get_name = lambda: "Test Editor"
+                ref.load_metadata = lambda _cancel: b"[Application]\nruntime=org.test.Platform/x86_64/47\n"
+            return refs
+
+        fake.inst.list_installed_refs_by_kind.side_effect = with_metadata
+        selected = dataclasses.replace(select(FLAT), kind="runtime", package=RUNTIME,
+                                       installed=True, action="remove", version=A[:12], commit=A)
+        adapter = fake.adapter()
+        with self.assertRaisesRegex(tx.Rejected, "Test Editor uses"):
+            adapter.plan(selected)
+        self.assertFalse(fake.deployed)
 
     def test_update_batch_checks_both_apps_in_one_installation(self):
         other = dataclasses.replace(

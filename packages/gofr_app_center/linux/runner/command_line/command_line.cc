@@ -25,8 +25,8 @@ bool handle_command_line(int argc, char** argv, int* exit_status) {
 
   const char* name = executable_name(argv[0]);
   static const char help[] =
-      "Usage: %s [--search QUERY | --installed | --updates] [--read-only]\n"
-      "Strata Appstore: browse and review supported PackageKit and Flatpak changes.\n"
+      "Usage: %s [--search QUERY] [--installed | --updates | --packages] [--read-only]\n"
+      "Strata Software: manage apps, system packages, Flatpak runtimes and DNF repositories.\n"
       "Nothing changes until you confirm a plan. Use --read-only for browsing only.\n";
   const int written = fprintf(stdout, help, name);
   if (written < 0 || fflush(stdout) != 0) {

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.GlitchSlayed.StrataSoftware.Repositories
+Exec=/usr/bin/python3 -I /usr/libexec/strata-software/data/gofr_repositories.py
+User=root

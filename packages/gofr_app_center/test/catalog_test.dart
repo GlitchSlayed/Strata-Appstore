@@ -58,6 +58,20 @@ class Fixture extends Catalog {
   static const fakeTicket = 'test-only-never-native-commit-000';
   final terms = <String>[];
   final delayed = Completer<RecordMap>();
+  static const kernelPackage = <String, dynamic>{
+    'id': 'package:kernel-6.13',
+    'name': 'kernel',
+    'package_id': 'kernel;6.13;x86_64;installed:fedora',
+    'version': '6.13',
+    'arch': 'x86_64',
+    'origin': 'fedora',
+    'provider': 'system',
+    'kind': 'rpm',
+    'scope': 'system:x86_64',
+    'installed': true,
+    'update': '6.14',
+    'writable': false,
+  };
   static const examples = [
     ('GIMP', 'Retouch photos and create original artwork.', 'gimp'),
     (
@@ -100,18 +114,16 @@ class Fixture extends Catalog {
           });
         }
         return {'started': false};
-      case 'system_updates':
+      case 'packages':
         return {
-          'rows': <RecordMap>[
-            {
-              'name': 'kernel',
-              'version': '6.13',
-              'arch': 'x86_64',
-              'repo': 'updates',
-            },
-          ],
+          'rows': <RecordMap>[kernelPackage],
           'more': false,
         };
+      case 'package_details':
+        return {
+          'variants': <RecordMap>[kernelPackage],
+        };
+      case 'load_package_availability':
       case 'refresh_repositories':
       case 'recheck_operation':
         return {'started': false};
@@ -192,7 +204,7 @@ class Fixture extends Catalog {
         };
       case 'plan_updates':
         return {
-          'application': '2 app updates',
+          'application': '2 software updates',
           'backend': '',
           'provider': 'batch',
           'scope': '',
@@ -926,15 +938,29 @@ void main() {
       await tester.pumpAndSettle();
       expect(fixture.operations, contains('refresh_repositories'));
 
-      final packages = find.text('Other system packages');
+      final packages = find.text('Package and runtime updates');
       await tester.ensureVisible(packages);
       await tester.pumpAndSettle();
       await tester.tap(packages);
       await tester.pumpAndSettle();
-      expect(fixture.operations, contains('system_updates'));
+      expect(fixture.operations, contains('packages'));
       expect(find.text('kernel'), findsOneWidget);
     },
   );
+
+  testWidgets('Packages opens an exact package without AppStream metadata', (
+    tester,
+  ) async {
+    final (_, fixture) = await open(tester);
+    await tester.tap(find.text('Packages').first);
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('packages'));
+    await tester.tap(find.text('kernel'));
+    await tester.pumpAndSettle();
+    expect(fixture.operations, contains('package_details'));
+    expect(find.text('kernel;6.13;x86_64;installed:fedora'), findsOneWidget);
+    expect(find.text('Review removal'), findsNothing);
+  });
 
   testWidgets('Uncertain outcomes offer a read-only installed-state check', (
     tester,
@@ -965,7 +991,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Update All'));
     await tester.pumpAndSettle();
-    expect(find.text('2 app updates'), findsOneWidget);
+    expect(find.text('2 software updates'), findsOneWidget);
     expect(find.text('Update Editor'), findsOneWidget);
     expect(find.text('Update Viewer'), findsOneWidget);
     expect(fixture.operations, contains('plan_updates'));

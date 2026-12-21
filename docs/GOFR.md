@@ -1,4 +1,4 @@
-# Strata Appstore · developer preview
+# Strata Software · developer preview
 
 ### Source
 
@@ -12,19 +12,19 @@ Use Linux x86-64, **Flutter 3.50.3 stable / Dart 3.14.3** and Flutter's Linux de
 
 ```sh
 bash tools/build_gofr.sh
-packages/gofr_app_center/build/linux/x64/release/bundle/gofr-app-center
+packages/gofr_app_center/build/linux/x64/release/bundle/strata-software
 ```
 
 The runtime needs GTK3, libhandy 1, Python 3.10+ at `/usr/bin/python3`, SQLite with JSON and FTS5, PyGObject, and GI typelibs AppStream 1.0 and Flatpak 1.0. The Fedora RPM requires the official DNF5 daemon (5.4.8 or newer) and its distribution-supplied Polkit policies. Other distributions use PackageKitGlib 1.0 and their PackageKit service. An absent selected service is reported, not silently substituted. A populated distribution AppStream catalog supplies package-to-application metadata. A Flatpak catalog also requires an existing installation with a populated remote AppStream cache. No repository is added for you. The Linux runner itself needs a graphical session. A built bundle can be used in place with no desktop installation:
 
 ```sh
 cd bundle
-./gofr-app-center --help
+./strata-software --help
 /usr/bin/python3 -I data/gofr_catalog.py --probe
-./gofr-app-center
+./strata-software
 ```
 
-First-launch alternatives: `--search inkscape`, `--installed`, or `--updates`. Add `--read-only` to browse without enabling any package operations. If an instance already owns the desktop application ID, launch requests focus that window. Ctrl+F searches, Esc goes back or clears search, Alt+Left and mouse Back return from a detail page, Ctrl+Q exits. The optional desktop file and icon are under `share/`; distributors should export them under the XDG data prefix and provide the executable on PATH without separating it from its data and lib directories.
+First-launch alternatives: `--search inkscape`, `--installed`, `--updates`, or `--packages`. Add `--read-only` to browse without enabling any package operations. If an instance already owns the desktop application ID, launch requests focus that window. Ctrl+F searches, Esc goes back or clears search, Alt+Left and mouse Back return from a detail page, Ctrl+Q exits. The optional desktop file and icon are under `share/`; distributors should export them under the XDG data prefix and provide the executable on PATH without separating it from its data and lib directories.
 
 Target session: Strata Wayland. The GTK runner is independent of GNOME Shell, but it and the Yaru plugins still need working desktop services. The storefront defaults to Yaru’s Adwaita Blue variant and follows the system’s light, dark, and high-contrast preference. Tests exercise Adwaita Blue and Adwaita Teal. Neither verifies an actual compositor, portal or theme-change event.
 
@@ -33,8 +33,9 @@ Target session: Strata Wayland. The GTK runner is independent of GNOME Shell, bu
 ### What the current preview does
 
 - **One catalog for multiple formats.** It groups matching case-sensitive AppStream component IDs (normalizing only the common .desktop suffix), never localized titles. An app's source choices keep their backend, remote, path scope, package identity and architecture/branch. Not every application uses the same ID across stores. False merges based on display names are worse than occasional duplicates. Details expose the selected AppStream data ID, local icon, localized paragraph/list description and published HTTPS screenshot links when available. Links are not fetched automatically. Multiple package names and compatible Flatpak branches remain distinct.
-- **OS packages.** AppStream reads desktop-app metadata; the selected package provider supplies installed identities and available updates. An explicit Fedora ID or Fedora ancestry in /etc/os-release selects the official DNF5 D-Bus daemon. Other distributions select PackageKit. A missing or empty installed inventory is unknown, never evidence packages are absent. Matching last-known records remain visible and cannot be acted on while stale. Update records retain an exact package, epoch/version/release, architecture and repository. A cache-only update check does not refresh every repository; it reports the daemon’s current view.
-- **Flatpak.** libflatpak enumerates existing user/system installations and app refs. Remote discovery uses cached AppStream XML, excludes disabled/non-enumerable remotes and never calls remote refresh. Selected source references include scope, remote, branch and architecture. Opening Updates or explicitly checking it asks libflatpak for current updates in each existing installation. This is discovery only; it does not download or apply packages. Runtime updates are counted separately from application cards. A failed or unfinished check is not reported as zero updates.
+- **OS packages.** Packages shows installed and available packages with filters for updates, provider, and repository. It works independently of AppStream. Fedora-family systems use the official DNF5 daemon and offer reviewed actions. Other distributions use PackageKit for installed inventory, available-package name searches, and update discovery when the backend supports them.
+- **Flatpak.** Discover uses cached remote AppStream. Packages shows exact installed and available runtime refs by branch, architecture, remote, and installation. Routine update checks compare installed commits with cached remote refs. Refresh repositories can fetch new remote metadata.
+- **DNF repositories.** The Repositories page shows configured sources, package counts from the local catalog, cache status, and signature settings. Administrators can enable or disable configured repositories and manage custom signed sources through a form or validated `.repo` imports. Custom sources are saved disabled and use existing system trust.
 - **Package actions require review.** Choose a source, review the native plan, and confirm it before anything changes. The DNF5 preview can prepare scoped Fedora RPM installs, updates and removals, and can submit the exact held plan only after confirmation. Writes are still preview-grade; verify on disposable systems. Flatpak operations still use libflatpak. It never accepts a privilege prompt or enrolls repositories for you. Use `--read-only` for a browse-only session. The Updates page asks each native provider what it knows, and displays a separate status for each. It does not apply updates on its own.
 - **Responsiveness.** A private Python helper reads JSON lines; SQLite WAL readers can use the last complete index while providers collect metadata off the Flutter thread. Normalized app rows, variant bitmasks and a prefix FTS5 index support incremental 48-card pages. Search coalesces input for 65 ms and discards superseded replies; a superseded SQLite query may still finish. A healthy snapshot less than 120 seconds old is reused on launch. A recently read snapshot with a visible provider warning is reused for up to 20 seconds so relaunching does not immediately repeat a failed lookup. On launch only stale providers are refreshed; the toolbar can still check all sources. Identical provider snapshots update status without rewriting rows or reindexing search. The helper stores its per-user cache under `$XDG_CACHE_HOME/gofr-app-center` or `~/.cache/gofr-app-center`. Catalog work writes its cache only. The package database can change only through a separately confirmed native transaction.
 - **Catalog limits.** Only desktop applications with usable metadata or an installed Flatpak ref appear. Search, icons, descriptions, origins and category availability depend on existing local caches. The Graphics & design banner is shown only for matches in the current provider filter, not a hardcoded endorsement. Failed complete provider refreshes keep the prior snapshot and expose a warning. A partial response can contain fewer entries.

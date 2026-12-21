@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Opt-in Linux GOFR profiling. Only frames, timings, counts and provider names are retained.
 
-Capture with --binary BUNDLE/gofr-app-center --output NEW.json --hz 60 --cache warm.
+Capture with --binary BUNDLE/strata-software --output NEW.json --hz 60 --cache warm.
 Close the launched app normally when done. Analyze a saved trace with --analyze FILE.
 """
 from __future__ import annotations

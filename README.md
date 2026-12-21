@@ -1,4 +1,4 @@
-# Strata Appstore
+# Strata Software
 
 A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/ubuntu/app-center/tree/12b8a3a44872f4291ee64df33e84dda040fcef1f) Flutter application. This is a source fork, not an Ubuntu, Fedora or GNOME release. The Strata build target has **no Snap dependency**. Its local catalog uses AppStream and libflatpak. Fedora-family systems use the official DNF5 daemon D-Bus API for RPMs; other distributions select PackageKit. Strata never shells out to a package manager or runs two system-package backends on one installation.
 
@@ -10,7 +10,7 @@ A Fedora / Strata Wayland edition of the [Ubuntu App Center](https://github.com/
 - [Fedora 45 preview and RPM packaging](docs/FEDORA-PREVIEW.md)
 - [Linux CI](docs/CI.md)
 
-Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for Strata Appstore. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the Strata runtime. The upstream documentation below describes that different build.
+Use `packages/gofr_app_center` or `bash tools/build_gofr.sh` for Strata Software. The preexisting `packages/app_center` Flutter app, Snap packaging and upstream CI remain in this history for ongoing upstream merges. They are **not** the Strata runtime. The upstream documentation below describes that different build.
 
 ---
 

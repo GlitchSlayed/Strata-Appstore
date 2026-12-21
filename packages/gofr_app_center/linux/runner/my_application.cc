@@ -19,6 +19,37 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static void repository_file_selected(GtkNativeDialog* dialog, gint response,
+                                     gpointer user_data) {
+  auto* call = FL_METHOD_CALL(user_data);
+  g_autofree gchar* path = response == GTK_RESPONSE_ACCEPT
+      ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog)) : nullptr;
+  g_autoptr(FlValue) value = path ? fl_value_new_string(path) : fl_value_new_null();
+  fl_method_call_respond_success(call, value, nullptr);
+  g_object_unref(call);
+  g_object_unref(dialog);
+}
+
+static void choose_repository_file(FlMethodChannel*, FlMethodCall* call,
+                                   gpointer user_data) {
+  if (g_strcmp0(fl_method_call_get_name(call), "choose") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  auto* dialog = gtk_file_chooser_native_new(
+      "Import DNF repositories", GTK_WINDOW(user_data), GTK_FILE_CHOOSER_ACTION_OPEN,
+      "_Open", "_Cancel");
+  auto* filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, "DNF repository files");
+  gtk_file_filter_add_pattern(filter, "*.repo");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+  gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(dialog), TRUE);
+  gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
+  g_signal_connect(dialog, "response", G_CALLBACK(repository_file_selected),
+                   g_object_ref(call));
+  gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -34,7 +65,7 @@ static void my_application_activate(GApplication* application) {
   hdy_init();
   GtkWindow* window = GTK_WINDOW(hdy_application_window_new());
   gtk_window_set_application(window, GTK_APPLICATION(application));
-  gtk_window_set_title(window, "Strata Appstore");
+  gtk_window_set_title(window, "Strata Software");
   gtk_window_set_icon_name(window, APPLICATION_ID);
 
   GdkGeometry geometry;
@@ -61,6 +92,12 @@ static void my_application_activate(GApplication* application) {
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  FlMethodChannel* channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "strata-software/repository-file", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(channel, choose_repository_file, window, nullptr);
+  g_object_set_data_full(G_OBJECT(view), "strata-repository-channel", channel, g_object_unref);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -120,7 +157,7 @@ static void my_application_class_init(MyApplicationClass* klass) {
 static void my_application_init(MyApplication* self) {}
 
 MyApplication* my_application_new() {
-  g_set_application_name("Strata Appstore");
+  g_set_application_name("Strata Software");
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
                                      APPLICATION_FLAGS, nullptr));

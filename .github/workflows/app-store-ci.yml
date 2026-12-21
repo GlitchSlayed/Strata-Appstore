@@ -1,4 +1,4 @@
-name: App Store CI
+name: Strata Software CI
 
 on:
   push:
@@ -6,9 +6,15 @@ on:
     tags: ['rpm-v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      legacy_rpm_run:
+        description: GitHub Actions run ID with a legacy Fedora RPM artifact to test upgrading
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: app-store-ci-${{ github.workflow }}-${{ github.ref }}
@@ -82,7 +88,7 @@ jobs:
           set -euo pipefail
           bundle=packages/gofr_app_center/build/linux/x64/release/bundle
           test -s "$bundle/lib/libapp.so"
-          "$bundle/gofr-app-center" --help
+          "$bundle/strata-software" --help
           /usr/bin/python3 -I "$bundle/data/gofr_catalog.py" --probe
           desktop-file-validate "$bundle"/share/applications/*.desktop
 
@@ -98,14 +104,16 @@ jobs:
             local name="$1" width="$2" height="$3"
             shift 3
             local log="$RUNNER_TEMP/strata-$name.log"
-            "$bundle/gofr-app-center" --read-only "$@" > "$log" 2>&1 &
+            local expected=results-built
+            if [[ "$name" == packages ]]; then expected=catalog-ready; fi
+            "$bundle/strata-software" --read-only "$@" > "$log" 2>&1 &
             local pid=$!
             trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$log"' EXIT
             local window
-            window=$(timeout 20s xdotool search --sync --onlyvisible --limit 1 --pid "$pid" --name 'Strata Appstore')
+            window=$(timeout 20s xdotool search --sync --onlyvisible --limit 1 --pid "$pid" --name 'Strata Software')
             timeout 10s xdotool windowsize --sync "$window" "$width" "$height"
             for attempt in {1..80}; do
-              if grep -q '"event":"results-built"' "$log"; then
+              if grep -q "\"event\":\"$expected\"" "$log"; then
                 kill -0 "$pid"
                 return 0
               fi
@@ -117,6 +125,7 @@ jobs:
           smoke_launch search 852 652 --search inkscape
           smoke_launch installed 852 652 --installed
           smoke_launch updates 1332 852 --updates
+          smoke_launch packages 852 652 --packages --search kernel
           SMOKE
 
       - name: Archive the CI preview bundle
@@ -126,15 +135,15 @@ jobs:
           destination="$RUNNER_TEMP/strata-appstore-ci"
           mkdir -p "$destination"
           tar -C packages/gofr_app_center/build/linux/x64/release -cJf \
-            "$destination/strata-appstore-linux-x86_64.tar.xz" bundle
+            "$destination/strata-software-linux-x86_64.tar.xz" bundle
           cd "$destination"
-          sha256sum strata-appstore-linux-x86_64.tar.xz > SHA256SUMS
+          sha256sum strata-software-linux-x86_64.tar.xz > SHA256SUMS
 
       - name: Attach CI artifact to the workflow run
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: strata-appstore-linux-x86_64
+          name: strata-software-linux-x86_64
           path: ${{ runner.temp }}/strata-appstore-ci
           if-no-files-found: error
           retention-days: 7
@@ -149,13 +158,13 @@ jobs:
           dest="$RUNNER_TEMP/strata-rpm-source"
           python3 tools/stage_fedora_preview.py "$bundle" "$sdk" "$dest"
           cd "$dest"
-          sha256sum strata-appstore-rpm-source.tar.xz > SHA256SUMS
+          sha256sum strata-software-rpm-source.tar.xz > SHA256SUMS
 
       - name: Attach the RPM build input
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: strata-appstore-rpm-source
+          name: strata-software-rpm-source
           path: ${{ runner.temp }}/strata-rpm-source
           if-no-files-found: error
           retention-days: 1
@@ -172,7 +181,7 @@ jobs:
         shell: bash
     steps:
       - name: Install Fedora build tools
-        run: dnf -y install git rpm-build redhat-rpm-config cpio desktop-file-utils
+        run: dnf -y install git rpm-build redhat-rpm-config cpio desktop-file-utils dbus-daemon
 
       - name: Check out the same source
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -182,8 +191,17 @@ jobs:
       - name: Download the verified Linux payload
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
-          name: strata-appstore-rpm-source
+          name: strata-software-rpm-source
           path: ${{ runner.temp }}/strata-rpm-source
+
+      - name: Download the previous RPM for an upgrade test
+        if: inputs.legacy_rpm_run != ''
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: strata-appstore-fedora-45-x86_64
+          path: ${{ runner.temp }}/strata-legacy-rpm
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.legacy_rpm_run }}
 
       - name: Build and check the Fedora RPM
         run: |
@@ -194,12 +212,12 @@ jobs:
           (
             cd "$RUNNER_TEMP/strata-rpm-source"
             sha256sum --check SHA256SUMS
-            cp strata-appstore-rpm-source.tar.xz "$top/SOURCES/"
+            cp strata-software-rpm-source.tar.xz "$top/SOURCES/"
           )
-          spec=packaging/fedora/strata-appstore-preview.spec
+          spec=packaging/fedora/strata-software.spec
           rpmbuild --define "_topdir $top" -bb "$spec"
           shopt -s nullglob
-          packages=("$top"/RPMS/x86_64/strata-appstore-preview-*.fc45.x86_64.rpm)
+          packages=("$top"/RPMS/x86_64/strata-software-*.fc45.x86_64.rpm)
           test "${#packages[@]}" -eq 1
           rpm_file="${packages[0]}"
           rpm -qip "$rpm_file"
@@ -217,14 +235,40 @@ jobs:
             cd "$extracted"
             rpm2cpio "$rpm_file" | cpio --extract --make-directories --quiet
           )
-          bundle="$extracted/usr/libexec/strata-appstore-preview"
-          test -x "$bundle/gofr-app-center"
+          bundle="$extracted/usr/libexec/strata-software"
+          test -x "$bundle/strata-software"
           test -f "$bundle/data/gofr_dnf5.py"
+          test -f "$bundle/data/gofr_repositories.py"
+          test -s "$extracted/usr/share/polkit-1/actions/io.github.GlitchSlayed.StrataSoftware.Repositories.policy"
           test -s "$bundle/data/third-party/Flutter-NOTICES"
           desktop-file-validate "$extracted"/usr/share/applications/*.desktop
+          legacy="$RUNNER_TEMP/strata-legacy-rpm"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/strata-upgrade-cache"
+          if [[ -d "$legacy" ]]; then
+            (cd "$legacy" && sha256sum --check SHA256SUMS)
+            previous=("$legacy"/strata-appstore-preview-*.rpm)
+            test "${#previous[@]}" -eq 1
+            dnf -y install "${previous[0]}"
+            strata-appstore-preview --help
+            /usr/bin/python3 -I /usr/libexec/strata-appstore-preview/data/gofr_catalog.py --serve --read-only </dev/null
+            cache="$XDG_CACHE_HOME/gofr-app-center/catalog-v2.sqlite"
+            test -s "$cache"
+            mkdir -p "$RUNNER_TEMP/strata-before"
+            ln "$cache" "$RUNNER_TEMP/strata-before/catalog"
+          fi
           dnf -y install "$rpm_file"
+          if [[ -d "$legacy" ]]; then
+            if rpm -q strata-appstore-preview; then
+              echo 'The previous RPM is still installed.' >&2
+              exit 1
+            fi
+            /usr/bin/python3 -I /usr/libexec/strata-software/data/gofr_catalog.py --serve --read-only </dev/null
+            test "$cache" -ef "$RUNNER_TEMP/strata-before/catalog"
+          fi
+          strata-software --help
           strata-appstore-preview --help
-          /usr/bin/python3 -I /usr/libexec/strata-appstore-preview/data/gofr_catalog.py --probe
+          test "$(rpm -q --whatprovides strata-appstore-preview --qf '%{NAME}')" = strata-software
+          /usr/bin/python3 -I /usr/libexec/strata-software/data/gofr_catalog.py --probe
           version="$(rpm -qp --qf '%{VERSION}' "$rpm_file")"
           release="$(rpm -qp --qf '%{RELEASE}' "$rpm_file")"
           expected_tag="rpm-v${version//~/-}-${release%.fc45}"
@@ -239,10 +283,103 @@ jobs:
       - name: Attach the Fedora RPM and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: strata-appstore-fedora-45-x86_64
+          name: strata-software-fedora-45-x86_64
           path: ${{ runner.temp }}/strata-fedora
           if-no-files-found: error
           retention-days: 14
+
+      - name: Verify the live Fedora daemon and repository service activation
+        run: |
+          set -euo pipefail
+          install -d /run/dbus
+          if [[ ! -s /etc/machine-id ]]; then
+            tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
+          fi
+          bus_pid=$(dbus-daemon --system --fork --nopidfile --print-pid)
+          daemon_pid=
+          cleanup() {
+            status=$?
+            if [[ $status != 0 ]]; then cat "$RUNNER_TEMP/strata-dnf5.log"; fi
+            if [[ -n "$daemon_pid" ]]; then kill "$daemon_pid" 2>/dev/null || true; fi
+            kill "$bus_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          /usr/sbin/dnf5daemon-server >"$RUNNER_TEMP/strata-dnf5.log" 2>&1 &
+          daemon_pid=$!
+          dnf -y --refresh makecache
+          /usr/bin/python3 - <<'PYTHON'
+          import sys
+          import time
+
+          from gi.repository import Gio, GLib
+
+          sys.path.insert(0, "/usr/libexec/strata-software/data")
+          import gofr_dnf5
+          import gofr_repositories
+          import gofr_transactions
+
+          daemon = gofr_dnf5.Daemon(Gio, GLib)
+          for attempt in range(30):
+              owner, = daemon._call(gofr_dnf5.DBUS, gofr_dnf5.DBUS_ROOT, gofr_dnf5.DBUS,
+                                    "NameHasOwner", "(s)", (gofr_dnf5.BUS,), "(b)")
+              if owner:
+                  break
+              time.sleep(0.3)
+          else:
+              raise RuntimeError("The stock DNF5 daemon did not join the system bus.")
+
+          result = gofr_dnf5.read_system(daemon, updates=True, browse=True)["domains"]
+          for domain in ("inventory", "available", "repo_list"):
+              state, data, warning = result[domain]
+              assert state == "complete", (domain, warning)
+              assert data, domain
+          installed = result["inventory"][1]["ids"]
+          available = result["available"][1]["records"]
+          repos = result["repo_list"][1]
+          assert any(row.startswith("rpm;") for row in installed)
+          assert any(row[0].startswith("nano;") for row in available)
+          assert any(row["enabled"] and row["pkg_gpgcheck"] for row in repos)
+          print(f"Read {len(installed)} installed packages, {len(available)} available RPMs and {len(repos)} repositories")
+          print("Update discovery:", result["updates"][0])
+
+          trusted = result["available"][1]["trusted"]
+          for identity, _ in available:
+              name, version, arch, repo = identity.split(";")
+              if (name in {"nano", "tree"} and arch == "x86_64" and repo in trusted
+                      and not any(row.startswith(name + ";") for row in installed)):
+                  break
+          else:
+              raise RuntimeError("No signed non-GUI package was available for the review test.")
+          selection = gofr_transactions.Selection(
+              app="package-smoke", variant="package-smoke", action="install", provider="system",
+              label=name, package=name, package_id=identity, origin=repo, scope="system:" + arch,
+              installed=False, version=version, update=None, commit="", backend=gofr_dnf5.BACKEND,
+              kind="rpm")
+          backend = gofr_transactions.Dnf5(gofr_dnf5, Gio, GLib, transport=lambda: daemon)
+          try:
+              plan = backend.plan(selection)
+          except gofr_transactions.Rejected:
+              with daemon.session(available=True, metadata_only=True) as session:
+                  print("Requested RPM:", selection.package_id)
+                  print("Signed sources:", sorted(session.checked_repositories()))
+                  print("Matching installed RPMs:", [row.get_id() for row in session.packages("installed", names=(name,))])
+                  print("Matching available RPMs:", [row.get_id() for row in session.packages("available", names=(name,))])
+                  print("Exact RPMs:", [row.get_id() for row in session.packages("available", exact=(name, version, arch, repo))])
+              raise
+          assert any(change.primary and change.target == identity for change in plan.changes)
+          backend.discard(plan)
+          with daemon.session() as session:
+              assert set(installed) == {row.get_id() for row in session.packages("installed")}
+          print(f"Reviewed and discarded an exact DNF5 install for {name}; RPM inventory unchanged")
+
+          result = daemon.bus.call_sync(
+              gofr_dnf5.DBUS, gofr_dnf5.DBUS_ROOT, gofr_dnf5.DBUS, "StartServiceByName",
+              GLib.Variant("(su)", (gofr_repositories.BUS, 0)), GLib.VariantType.new("(u)"),
+              Gio.DBusCallFlags.NONE, 15000, None)
+          assert result.unpack()[0] in (1, 2)
+          print("Activated the custom repository service through the system bus")
+          PYTHON
+
 
   publish-rpm:
     name: Publish the tagged RPM preview
@@ -255,7 +392,7 @@ jobs:
       - name: Download the checked Fedora package
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
-          name: strata-appstore-fedora-45-x86_64
+          name: strata-software-fedora-45-x86_64
           path: ${{ runner.temp }}/strata-fedora
 
       - name: Publish the prerelease
@@ -266,6 +403,6 @@ jobs:
           cd "$RUNNER_TEMP/strata-fedora"
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --prerelease --title "Strata Appstore Fedora preview $GITHUB_REF_NAME" \
+            --verify-tag --prerelease --title "Strata Software Fedora preview $GITHUB_REF_NAME" \
             --notes 'Unsigned Fedora 45 x86-64 preview. SHA256SUMS accompanies the RPM.' \
             ./*.rpm SHA256SUMS

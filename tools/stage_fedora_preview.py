@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIEW_ARCHIVE = "strata-appstore-rpm-source.tar.xz"
+PREVIEW_ARCHIVE = "strata-software-rpm-source.tar.xz"
 
 
 def main():
@@ -20,13 +20,13 @@ def main():
     args = parser.parse_args()
 
     required = (
-        "gofr-app-center", "lib/libapp.so", "data/gofr_catalog.py",
-        "data/gofr_transactions.py", "data/gofr_dnf5.py",
+        "strata-software", "lib/libapp.so", "data/gofr_catalog.py",
+        "data/gofr_transactions.py", "data/gofr_dnf5.py", "data/gofr_repositories.py",
         "data/flutter_assets/NOTICES.Z",
     )
     for name in required:
         if not (args.bundle / name).is_file():
-            parser.error(f"Not a complete Strata Appstore build: {name} missing")
+            parser.error(f"Not a complete Strata Software build: {name} missing")
     for path in args.bundle.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             parser.error(f"Unexpected special file in build: {path.relative_to(args.bundle)}")
@@ -39,7 +39,7 @@ def main():
     if destination.exists():
         parser.error(f"Refusing to overwrite {destination}")
     with tempfile.TemporaryDirectory(prefix="strata-preview-") as work:
-        app = Path(work) / "Strata-Appstore"
+        app = Path(work) / "Strata-Software"
         shutil.copytree(args.bundle, app / "bundle")
         notices = app / "bundle/data/third-party"
         notices.mkdir()
@@ -58,6 +58,7 @@ def main():
         if engine_notices.is_file():
             shutil.copyfile(engine_notices, notices / engine_notices.name)
         shutil.copyfile(ROOT / "LICENSE", app / "LICENSE")
+        shutil.copytree(ROOT / "packaging/fedora/repositories", app / "repositories")
         docs = app / "docs"
         docs.mkdir()
         for name in ("GOFR.md", "GOFR-transactions.md"):
